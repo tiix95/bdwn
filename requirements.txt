@@ -9,3 +9,10 @@
 # bdwn-server also ships bdwn-webui, written in Python (stdlib only, plus):
 # python3          - Debian package python3 (>= 3.11 for StrEnum)
 # jinja2           - Debian package python3-jinja2, HTML template of the page
+#
+# bdwn-gui is the GTK4 desktop front end, Python with the standard library plus
+# the GObject bindings, all from Debian packages:
+# PyGObject        - Debian package python3-gi
+# GTK 4            - Debian package gir1.2-gtk-4.0
+# libadwaita 1     - Debian package gir1.2-adw-1
+# pkexec           - Debian package pkexec, privilege elevation of the app

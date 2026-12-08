@@ -1,13 +1,17 @@
-# Lint settings for the bdwn_webui module: pylint --rcfile=.pylintrc src/bdwn_webui
+# Lint settings for the Python modules of bdwn:
+#   pylint --rcfile=.pylintrc src/bdwn_webui src/bdwn_gui
 [MAIN]
 max-line-length = 100
 
 [MESSAGES CONTROL]
 # invalid-name: do_GET / do_HEAD are imposed by BaseHTTPRequestHandler
+# wrong-import-position: PyGObject requires gi.require_version() to run before
+#   the 'from gi.repository import ...' lines of bdwn_gui
 # too-few-public-methods, too-many-instance-attributes: plain data holders
 # missing-function-docstring: self explanatory properties of the dataclasses
 disable =
     invalid-name,
+    wrong-import-position,
     too-few-public-methods,
     too-many-instance-attributes,
     missing-function-docstring

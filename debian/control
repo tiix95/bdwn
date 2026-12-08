@@ -44,6 +44,28 @@ Description: Backup server side of BackDown
  It reads the repositories from the filesystem only, so it needs no passphrase
  either.
 
+Package: bdwn-gui
+Architecture: all
+Depends: ${misc:Depends},
+         bdwn (>= ${source:Version}),
+         python3 (>= 3.12),
+         python3-gi,
+         gir1.2-gtk-4.0,
+         gir1.2-adw-1,
+         adwaita-icon-theme,
+         librsvg2-common,
+         pkexec
+Description: Desktop front end for BackDown
+ Native GTK4 application driving the bdwn command line tool: it fills in
+ /etc/bdwn/bdwn.conf (repository, passphrase, backed up directories, excludes,
+ retention), enables the systemd timer, runs a backup while showing its output
+ live, lists the snapshots of the repository and browses one to restore the
+ selected files.
+ .
+ The configuration file holds the restic passphrase and is root-only, so the
+ application runs as root: started by a normal user, bdwn-gui re-executes
+ itself through pkexec and the session's polkit agent asks for the password.
+
 Package: bdwn-libvirt
 Architecture: all
 Depends: ${misc:Depends},
