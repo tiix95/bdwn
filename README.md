@@ -15,7 +15,9 @@ see [ZFS replication](#zfs-replication-bdwn-zfs-sync). A local repository can be
 mirrored onto an external disk with `bdwn export`, see
 [Export to an external device](#export-to-an-external-device). An optional companion
 package, `bdwn-libvirt`, adds cold backups of libvirt VMs into the same
-repository, see [Libvirt VM backup](#libvirt-vm-backup-bdwn-libvirt).
+repository, see [Libvirt VM backup](#libvirt-vm-backup-bdwn-libvirt). Another
+one, `bdwn-gui`, adds a GTK desktop application over the same configuration and
+repository, see [Desktop application](#desktop-application-bdwn-gui).
 
 This README documents the **client** side. The repository server side ships as
 a separate package, `bdwn-server`, documented in
@@ -41,12 +43,19 @@ and `qemu-utils`, both pulled in automatically when installing `bdwn-libvirt`.
 The `bdwn-server` package depends on `openssh-server`, `openssh-client`,
 `rsync` and `adduser`, and not on `bdwn`.
 
+The `bdwn-gui` companion package depends on `bdwn`, `python3-gi`,
+`gir1.2-gtk-4.0`, `gir1.2-adw-1`, `adwaita-icon-theme`, `librsvg2-common` and
+`pkexec`. GTK is pulled in by that package only, so a backup server or a
+headless client never installs it. `librsvg2-common` is listed explicitly
+because `adwaita-icon-theme` only recommends it, and without it the icons of
+the interface do not render.
+
 ## Build
 
-One source tree, three binary packages:
+One source tree, four binary packages:
 
 ```sh
-make deb      # build all three packages, see below
+make deb      # build all four packages, see below
 make help     # list available targets
 make clean    # remove build artifacts
 ```
@@ -55,10 +64,12 @@ make clean    # remove build artifacts
 | -------------- | -------------- | ------------------------------------------------------------------------ |
 | `bdwn`         | backup client  | `bdwn` CLI, `bdwn.service`, `bdwn.timer`, examples                        |
 | `bdwn-libvirt` | backup client  | `bdwn-libvirt` plus the per-VM unit templates. Depends on `bdwn`.         |
+| `bdwn-gui`     | backup client  | `bdwn-gui` desktop application, its menu entry and its polkit action. Depends on `bdwn`. |
 | `bdwn-server`  | backup server  | `bdwn-setup-backup-user`, `bdwn-export`, `bdwn-export.service`/`.timer`. Independent of `bdwn`. |
 
 Output files are `./bdwn_<version>_all.deb`,
-`./bdwn-libvirt_<version>_all.deb` and `./bdwn-server_<version>_all.deb`.
+`./bdwn-libvirt_<version>_all.deb`, `./bdwn-gui_<version>_all.deb` and
+`./bdwn-server_<version>_all.deb`.
 
 ## Install
 
@@ -86,6 +97,16 @@ newer than the installed `bdwn`, is refused by apt. A `bdwn-libvirt` built
 before this dependency was relaxed still requires the exact same `bdwn`
 version, so the first upgrade past it must name both `.deb` files in one
 command.
+
+`bdwn-gui` goes on a client with a graphical session, next to `bdwn`, and
+depends on it at its own version or newer:
+
+```sh
+apt install ./bdwn_*.deb ./bdwn-gui_*.deb
+```
+
+It brings in GTK, adds no unit and changes nothing for the timer; see
+[Desktop application](#desktop-application-bdwn-gui).
 
 The package `postinst` performs first-install setup:
 
@@ -654,6 +675,77 @@ rm /var/lib/libvirt/images/<disk>.bdwn
 merge, but a stale overlay file is left over: ...`), but it never deletes the
 file for you: removing it is a manual decision.
 
+## Desktop application (bdwn-gui)
+
+The `bdwn-gui` companion package (built from the same source, depends on `bdwn`
+at that version or newer) is a desktop front end over the same configuration
+and the same repository: it fills in `/etc/bdwn/bdwn.conf`, enables the timer,
+runs a backup while showing its output, lists the snapshots of the repository
+and restores files out of one. It is written in Python with PyGObject (GTK 4
+and libadwaita) and installed as the `bdwn_gui` module under
+`/usr/lib/python3/dist-packages`.
+
+Every action shells out to `/usr/bin/bdwn`; the application never talks to
+restic itself, so what the interface does is exactly what the commands
+documented above do. GTK is pulled in by this package alone, so a backup server
+or a headless client never installs it.
+
+Start it from the **BackDown** entry of the desktop menu
+(`/usr/share/applications/bdwn-gui.desktop`), or from a terminal:
+
+```sh
+bdwn-gui
+```
+
+### Privileges
+
+The application runs as root: `/etc/bdwn/bdwn.conf` is `0600` root:root and
+holds the restic passphrase, and `bdwn backup` and `bdwn restore` need root.
+Started by a normal user, the `/usr/bin/bdwn-gui` wrapper re-executes itself
+through `pkexec`; the session's polkit agent shows the authentication dialog,
+described by the action `wtf.tiix.bdwn.run-gui` shipped in
+`/usr/share/polkit-1/actions/` rather than by a bare command line. `pkexec`
+hands `DISPLAY` and `XAUTHORITY` to the privileged process, so the window
+appears on the user's session; under Wayland it goes through XWayland. Over
+`ssh -X` it works the same way. A machine with no graphical session gets a
+clear error instead of a traceback.
+
+### Pages
+
+**Configuration** holds every setting of `/etc/bdwn/bdwn.conf` the application
+manages: repository (`sftp:<ssh-host>:/<name>` or an absolute local path),
+passphrase, the list of backed up paths (with a folder chooser), the exclude
+patterns, the retention (keep daily, weekly, monthly, `0` meaning not set), the
+ZFS datasets dumped into the backup, and the cache and restore directories. A
+switch enables or disables `bdwn.timer`.
+
+Saving rewrites the file **in place**: every comment, every blank line and
+every key the application does not manage (the `BDWN_ZFS_SYNC_*` replication
+settings, the `BDWN_EXPORT_*` keys) keep their place, the file is written
+atomically and keeps its `0600` mode. A setting cleared in the interface loses
+its assignment line, its documentation comment stays. Values that would make
+the file unusable are refused before it is touched: a missing repository,
+passphrase or backup path, a path holding a space (bdwn splits those lists on
+whitespace), a `"`, `\`, `$` or backtick (the file is sourced by `/bin/sh`), a
+non-numeric retention, a relative cache or restore directory.
+
+**Backup** runs `bdwn backup` with *Back up now* and shows its output live,
+line by line. *Check repository* runs `bdwn check`, *Stop* terminates the
+running command. The run continues while you move to another page.
+
+**Snapshots** lists the snapshots of the repository, newest first (date, short
+ID, host, size, paths), read from `bdwn restic snapshots --json`. When the
+repository cannot be reached, the page shows restic's own message. Activating a
+snapshot opens it in the Restore page.
+
+**Restore** takes a snapshot, browses it one directory at a time (the top level
+is the snapshot's own backed up paths) and brings back the files and
+directories you tick, into a target directory pre-filled from
+`BDWN_RESTORE_DIR` (`/var/backups/bdwn/restore` by default). After the
+confirmation, the output of `bdwn restore` streams the same way as a backup.
+Ticking a directory restores everything below it, as a restic `--include`
+pattern does; with nothing ticked the whole snapshot is restored.
+
 ## SSH setup
 
 This section and [Backup server setup](#backup-server-setup) only apply to
@@ -737,8 +829,9 @@ export and the web UI.
 
 ## Layout on the target system
 
-Client machine (`bdwn` and `bdwn-libvirt`). The files installed on the backup
-server by `bdwn-server` are listed in [server/README.md](server/README.md).
+Client machine (`bdwn`, `bdwn-libvirt` and `bdwn-gui`). The files installed on
+the backup server by `bdwn-server` are listed in
+[server/README.md](server/README.md).
 
 | Path                              | Purpose                                          |
 | --------------------------------- | ------------------------------------------------ |
@@ -755,6 +848,10 @@ server by `bdwn-server` are listed in [server/README.md](server/README.md).
 | `/usr/bin/bdwn-libvirt`           | Libvirt VM backup script (bdwn-libvirt package)   |
 | `/lib/systemd/system/bdwn-libvirt@.service` | Per-VM backup service template (bdwn-libvirt package) |
 | `/lib/systemd/system/bdwn-libvirt@.timer`   | Per-VM daily timer template (bdwn-libvirt package) |
+| `/usr/bin/bdwn-gui`               | Desktop application launcher, re-executes itself through `pkexec` (bdwn-gui package) |
+| `/usr/lib/python3/dist-packages/bdwn_gui/`  | Python module of the desktop application (bdwn-gui package) |
+| `/usr/share/applications/bdwn-gui.desktop`  | Desktop menu entry (bdwn-gui package)    |
+| `/usr/share/polkit-1/actions/wtf.tiix.bdwn.policy` | Polkit action `wtf.tiix.bdwn.run-gui` (bdwn-gui package) |
 
 ## Usage
 
@@ -933,6 +1030,7 @@ systemctl cat bdwn.service
 
 ```sh
 apt remove bdwn-libvirt   # if installed: stop and disable all bdwn-libvirt@<vm> timers, remove the VM backup script and units (bdwn cannot be removed while bdwn-libvirt depends on it)
+apt remove bdwn-gui       # if installed: remove the desktop application, its menu entry and its polkit action (bdwn cannot be removed while bdwn-gui depends on it)
 apt remove bdwn           # stop and disable the bdwn and bdwn-zfs-sync timers, remove program files
 apt purge bdwn            # also remove the bdwn user, /etc/bdwn, /var/lib/bdwn, /var/cache/bdwn, /var/backups/bdwn
 ```
