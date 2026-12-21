@@ -48,6 +48,8 @@ override_dh_auto_install:
 	install -m 0644 files/bdwn-gui.desktop debian/bdwn-gui/usr/share/applications/bdwn-gui.desktop
 	install -d debian/bdwn-gui/usr/share/polkit-1/actions
 	install -m 0644 files/polkit/wtf.tiix.bdwn.policy debian/bdwn-gui/usr/share/polkit-1/actions/wtf.tiix.bdwn.policy
+	install -d debian/bdwn-gui/usr/share/bdwn-gui
+	install -m 0644 files/polkit/49-bdwn-gui.rules debian/bdwn-gui/usr/share/bdwn-gui/49-bdwn-gui.rules.example
 	install -d debian/bdwn-libvirt/usr/bin
 	install -m 0755 src/bdwn-libvirt.sh debian/bdwn-libvirt/usr/bin/bdwn-libvirt
 	install -d debian/bdwn-libvirt/lib/systemd/system

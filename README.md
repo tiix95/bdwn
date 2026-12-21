@@ -710,6 +710,30 @@ appears on the user's session; under Wayland it goes through XWayland. Over
 `ssh -X` it works the same way. A machine with no graphical session gets a
 clear error instead of a traceback.
 
+### Password prompt
+
+The action is `auth_admin`, so the password is asked each time. The postinst
+seeds, on first install, the rule
+`/etc/polkit-1/rules.d/49-bdwn-gui.rules` (copied from
+`/usr/share/bdwn-gui/49-bdwn-gui.rules.example`) which removes that prompt for
+the members of the `sudo` group on a **local, active** session. Over SSH, or in
+an inactive session, the password is still required. `polkitd` watches the
+directory, so nothing needs to be reloaded.
+
+Those members are exactly the accounts `auth_admin` already accepts, so the
+rule grants no new access: it only drops the password. It still weakens the
+boundary between the account and root, since `bdwn-gui` runs as root, reads the
+restic passphrase and can restore files anywhere: any process running under one
+of these accounts can obtain root silently with `pkexec /usr/bin/bdwn-gui`.
+Fine on a personal workstation, to be removed on a shared or exposed machine:
+
+```sh
+rm /etc/polkit-1/rules.d/49-bdwn-gui.rules
+```
+
+Deletions and local edits survive package upgrades, which only seed the file on
+first install. A purge of `bdwn-gui` removes it.
+
 ### Pages
 
 **Configuration** holds every setting of `/etc/bdwn/bdwn.conf` the application
@@ -852,6 +876,8 @@ the backup server by `bdwn-server` are listed in
 | `/usr/lib/python3/dist-packages/bdwn_gui/`  | Python module of the desktop application (bdwn-gui package) |
 | `/usr/share/applications/bdwn-gui.desktop`  | Desktop menu entry (bdwn-gui package)    |
 | `/usr/share/polkit-1/actions/wtf.tiix.bdwn.policy` | Polkit action `wtf.tiix.bdwn.run-gui` (bdwn-gui package) |
+| `/usr/share/bdwn-gui/49-bdwn-gui.rules.example` | Polkit rule seeded by the postinst (bdwn-gui package) |
+| `/etc/polkit-1/rules.d/49-bdwn-gui.rules` | No password for the `sudo` group on a local session (`0644` root:root, created by postinst on first install, removed on purge) |
 
 ## Usage
 
@@ -1031,6 +1057,7 @@ systemctl cat bdwn.service
 ```sh
 apt remove bdwn-libvirt   # if installed: stop and disable all bdwn-libvirt@<vm> timers, remove the VM backup script and units (bdwn cannot be removed while bdwn-libvirt depends on it)
 apt remove bdwn-gui       # if installed: remove the desktop application, its menu entry and its polkit action (bdwn cannot be removed while bdwn-gui depends on it)
+apt purge bdwn-gui        # also remove /etc/polkit-1/rules.d/49-bdwn-gui.rules
 apt remove bdwn           # stop and disable the bdwn and bdwn-zfs-sync timers, remove program files
 apt purge bdwn            # also remove the bdwn user, /etc/bdwn, /var/lib/bdwn, /var/cache/bdwn, /var/backups/bdwn
 ```

@@ -65,6 +65,9 @@ Description: Desktop front end for BackDown
  The configuration file holds the restic passphrase and is root-only, so the
  application runs as root: started by a normal user, bdwn-gui re-executes
  itself through pkexec and the session's polkit agent asks for the password.
+ On first install a polkit rule is seeded in /etc/polkit-1/rules.d/ so that
+ the members of the sudo group are not asked for that password on a local
+ session; deleting the file brings the prompt back.
 
 Package: bdwn-libvirt
 Architecture: all
