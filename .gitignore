@@ -8,11 +8,12 @@ debian/.debhelper/
 debian/bdwn/
 debian/bdwn-libvirt/
 debian/bdwn-server/
+debian/bdwn-gui/
 debian/debhelper-build-stamp
 debian/bdwn.postrm.debhelper
 debian/*.substvars
 
-# Python bytecode of the bdwn-webui module
+# Python bytecode of the bdwn-webui and bdwn_gui modules
 __pycache__/
 *.pyc
 

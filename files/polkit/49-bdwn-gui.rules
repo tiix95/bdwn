@@ -1,0 +1,26 @@
+// Local polkit override for bdwn-gui, seeded in /etc/polkit-1/rules.d/ by the
+// bdwn-gui postinst on first install.
+//
+// The shipped action wtf.tiix.bdwn.run-gui is auth_admin, so pkexec asks for a
+// password every time the application is started. This rule drops that prompt
+// for the administrators of the machine, which polkit on Debian defines as the
+// members of the 'sudo' group: exactly the set auth_admin already accepts, so
+// nobody gains access that did not have it, only the password goes away.
+//
+// It applies to a local, active session only. Over SSH, or in a session left
+// inactive, the password is still required.
+//
+// The trade-off: bdwn-gui runs as root, reads the restic passphrase and can
+// restore files anywhere. With this rule, any process running under an account
+// in 'sudo' can obtain root silently by starting 'pkexec /usr/bin/bdwn-gui'.
+// That is reasonable on a personal workstation; on a shared or exposed machine,
+// delete this file and the password prompt comes back (polkitd watches the
+// directory, nothing to reload). Edits and deletions survive package upgrades.
+polkit.addRule(function(action, subject) {
+    if (action.id == "wtf.tiix.bdwn.run-gui" &&
+        subject.isInGroup("sudo") &&
+        subject.local &&
+        subject.active) {
+        return polkit.Result.YES;
+    }
+});

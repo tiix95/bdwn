@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BackDown
+GenericName=Backup Manager
+Comment=Configure bdwn, run a backup, list snapshots and restore files
+Exec=bdwn-gui
+Icon=drive-harddisk
+Terminal=false
+Categories=System;Settings;Archiving;
+Keywords=backup;restic;snapshot;restore;sftp;
+StartupNotify=true

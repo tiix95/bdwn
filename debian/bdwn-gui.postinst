@@ -1,0 +1,43 @@
+#!/bin/sh
+set -e
+
+RULES_DIR="/etc/polkit-1/rules.d"
+RULE_FILE="${RULES_DIR}/49-bdwn-gui.rules"
+
+case "$1" in
+    configure)
+        # Seed the polkit rule that lets the members of the 'sudo' group start
+        # the application without typing a password. First install only ("$2"
+        # holds the previous version on an upgrade): an admin who edits or
+        # deletes the rule keeps that decision across upgrades.
+        #
+        # The file lands in /etc, not in /usr: it is a local policy decision,
+        # and polkitd picks it up on its own (it watches the directory).
+        if [ -z "${2:-}" ] && [ ! -e "${RULE_FILE}" ]; then
+            install -d -o root -g root -m 0755 "${RULES_DIR}"
+            install -m 0644 -o root -g root \
+                /usr/share/bdwn-gui/49-bdwn-gui.rules.example "${RULE_FILE}"
+        fi
+
+        echo ""
+        echo "bdwn-gui installed. Start it from the BackDown desktop entry,"
+        echo "or from a terminal (never with sudo): bdwn-gui"
+        if [ -e "${RULE_FILE}" ]; then
+            echo "Members of the 'sudo' group start it without a password, on a"
+            echo "local session: ${RULE_FILE}"
+            echo "Delete that file to require the password again."
+        fi
+        echo ""
+        ;;
+
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+
+    *)
+        echo "postinst called with unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+exit 0
