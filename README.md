@@ -704,11 +704,42 @@ holds the restic passphrase, and `bdwn backup` and `bdwn restore` need root.
 Started by a normal user, the `/usr/bin/bdwn-gui` wrapper re-executes itself
 through `pkexec`; the session's polkit agent shows the authentication dialog,
 described by the action `wtf.tiix.bdwn.run-gui` shipped in
-`/usr/share/polkit-1/actions/` rather than by a bare command line. `pkexec`
-hands `DISPLAY` and `XAUTHORITY` to the privileged process, so the window
-appears on the user's session; under Wayland it goes through XWayland. Over
-`ssh -X` it works the same way. A machine with no graphical session gets a
-clear error instead of a traceback.
+`/usr/share/polkit-1/actions/` rather than by a bare command line. A machine
+with no graphical session gets a clear error instead of a traceback.
+
+Reaching the user's display across that boundary needs some care, because
+`pkexec` resets the environment to a minimal one and keeps only `DISPLAY` and
+`XAUTHORITY` (the action is annotated `allow_gui`).
+
+**Wayland.** `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are dropped, so the
+privileged process would fall back to XWayland and need an X cookie. Instead,
+the wrapper resolves the compositor socket to an absolute path
+(`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`) and hands it to its own privileged branch,
+which exports it as `WAYLAND_DISPLAY`: libwayland connects straight to an
+absolute path, so the window is native Wayland, no XWayland involved. The
+socket belongs to the session of the user who just authenticated, and running
+the application as root is precisely what the action grants, so passing it
+across gives away nothing more. The privileged process gets its own
+`XDG_RUNTIME_DIR` (`/run/bdwn-gui`, `0700` root:root): using the user's would
+leave root-owned files in `/run/user/<uid>` and break the session's later
+writes.
+
+**X11** (real X server, XWayland fallback, `ssh -X`). `XAUTHORITY` survives
+`pkexec` only when the session set it, and most X11 sessions do not: clients
+then fall back to `$HOME/.Xauthority`, which under `pkexec` resolves to
+`/root/.Xauthority`, since `HOME` is set to the target user's home. The X
+server refuses the connection and GTK fails with `Authorization required, but
+no authorization protocol specified`. The wrapper therefore resolves the cookie
+file while still running as the user and exports `XAUTHORITY` before calling
+`pkexec`; the privileged process reads it through its own privileges, nothing
+is copied. If no cookie can be found at all, a warning says so before GTK gets
+the chance to fail.
+
+Never start it with `sudo`: the wrapper would see uid 0 and skip the whole
+unprivileged branch, so neither the Wayland socket nor the X cookie is handed
+over. sudo keeps `DISPLAY` but not `WAYLAND_DISPLAY`, and `HOME` becomes
+`/root`, so GTK cannot open the display and the application dies on `Gtk
+couldn't be initialized`.
 
 ### Password prompt
 
@@ -878,6 +909,7 @@ the backup server by `bdwn-server` are listed in
 | `/usr/share/polkit-1/actions/wtf.tiix.bdwn.policy` | Polkit action `wtf.tiix.bdwn.run-gui` (bdwn-gui package) |
 | `/usr/share/bdwn-gui/49-bdwn-gui.rules.example` | Polkit rule seeded by the postinst (bdwn-gui package) |
 | `/etc/polkit-1/rules.d/49-bdwn-gui.rules` | No password for the `sudo` group on a local session (`0644` root:root, created by postinst on first install, removed on purge) |
+| `/run/bdwn-gui`                   | `XDG_RUNTIME_DIR` of the privileged application (`0700` root:root, created at start) |
 
 ## Usage
 
