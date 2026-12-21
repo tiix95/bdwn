@@ -607,10 +607,15 @@ def _systemd_quote(value: str) -> str:
     return f'"{value}"' if " " in value else value
 
 
-def systemd_units(cfg: Config, python: str, script: Path, config_path: Path) -> tuple[str, str]:
-    """Return (service, timer) unit texts of the daily backup."""
-    command = " ".join(_systemd_quote(part) for part in (python, str(script), "--config",
-                                                          str(config_path)))
+def systemd_units(cfg: Config, python: str, script: Path | None,
+                  config_path: Path) -> tuple[str, str]:
+    """Return (service, timer) unit texts of the daily backup.
+
+    'script' is None for a frozen build, where 'python' is the executable
+    itself and there is no .py file to hand it.
+    """
+    parts = [python, *([str(script)] if script is not None else []), "--config", str(config_path)]
+    command = " ".join(_systemd_quote(part) for part in parts)
     network = "Wants=network-online.target\nAfter=network-online.target\n" if cfg.system else ""
     service = (
         "[Unit]\n"
@@ -644,15 +649,20 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def windows_task_script(cfg: Config, python: str, script: Path, config_path: Path) -> str:
+def windows_task_script(cfg: Config, python: str, script: Path | None,
+                        config_path: Path) -> str:
     """PowerShell script registering the daily scheduled task.
 
     One statement per line: 'powershell -Command -' reads stdin line by line.
+    'script' is None for a frozen build: the task then runs the executable
+    itself, which is also the directory it works from.
     """
     pythonw = Path(python).with_name("pythonw.exe")
     if Path(python).name.lower() == "python.exe" and pythonw.is_file():
         python = str(pythonw)  # no console window popping up
-    arguments = f'"{script}" --config "{config_path}" backup --scheduled'
+    target = f'"{script}" ' if script is not None else ""
+    workdir = str(script.parent) if script is not None else str(Path(python).parent)
+    arguments = f'{target}--config "{config_path}" backup --scheduled'
     if cfg.system:
         logon = "New-ScheduledTaskTrigger -AtLogOn"
         principal = ("New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount "
@@ -665,7 +675,7 @@ def windows_task_script(cfg: Config, python: str, script: Path, config_path: Pat
         "$ErrorActionPreference = 'Stop'",
         '$user = "$env:USERDOMAIN\\$env:USERNAME"',
         f"$action = New-ScheduledTaskAction -Execute {_ps_quote(python)} "
-        f"-Argument {_ps_quote(arguments)} -WorkingDirectory {_ps_quote(str(script.parent))}",
+        f"-Argument {_ps_quote(arguments)} -WorkingDirectory {_ps_quote(workdir)}",
         f"$triggers = @((New-ScheduledTaskTrigger -Daily -At {_ps_quote(cfg.schedule_time)}), "
         f"({logon}))",
         "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries "
@@ -995,20 +1005,33 @@ def _report(session: Session, result: CompletedProcess[str], ok_message: str) ->
     return True
 
 
+def scheduler_target() -> tuple[str, Path | None]:
+    """What the scheduler must run: (program, script).
+
+    A frozen build (PyInstaller) has no .py file to run: __file__ then points
+    inside a temporary extraction directory that is gone by the next boot, so
+    the executable itself is the program and there is no script.
+    """
+    if getattr(sys, "frozen", False):
+        return sys.executable, None
+    return sys.executable, Path(__file__).resolve()
+
+
 def schedule_install(session: Session, interactive: bool = True) -> bool:
     """Install (or update) the daily backup in the OS scheduler."""
     cfg = session.cfg
     if cfg.system and not is_admin():
         print(session.msg("need_admin"))
         return False
-    script, config_path = Path(__file__).resolve(), session.config_path.resolve()
+    program, script = scheduler_target()
+    config_path = session.config_path.resolve()
     done = session.msg("schedule_installed", time=cfg.schedule_time)
     if sys.platform == "win32":
-        text = windows_task_script(cfg, sys.executable, script, config_path)
+        text = windows_task_script(cfg, program, script, config_path)
         return _report(session, run_powershell(text), done)
     unit_dir = systemd_unit_dir(cfg.system)
     unit_dir.mkdir(parents=True, exist_ok=True)
-    service, timer = systemd_units(cfg, sys.executable, script, config_path)
+    service, timer = systemd_units(cfg, program, script, config_path)
     (unit_dir / f"{APP}.service").write_text(service, encoding="utf-8")
     (unit_dir / f"{APP}.timer").write_text(timer, encoding="utf-8")
     systemctl(cfg.system, "daemon-reload")
@@ -1416,8 +1439,11 @@ def run_command(session: Session, args: Namespace) -> int:
         case "paths" | "excludes":
             ok = cmd_items(session, args.command == "paths", args.action, args.params)
         case "schedule":
-            actions = {"install": schedule_install, "remove": schedule_remove,
-                       "status": schedule_status}
+            # Annotated because schedule_install takes one more argument, with
+            # a default: without it the dict value type is no longer callable.
+            actions: dict[str, Callable[[Session], bool]] = {
+                "install": schedule_install, "remove": schedule_remove,
+                "status": schedule_status}
             ok = actions[args.action](session)
         case _:
             return menu(session)
