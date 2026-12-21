@@ -17,7 +17,9 @@ chiffrée, en un seul fichier Python.
   tournent sans personne devant l'écran.
 - Interface en **français ou en anglais**, au choix.
 - Un **assistant** pose les questions au premier lancement, puis un **menu**
-  donne accès à tout.
+  donne accès à tout. Une [fenêtre de configuration](#fenêtre-de-configuration)
+  fait la même chose à la souris, et se fige au besoin en
+  [un exe Windows autonome](#construire-un-exe-windows).
 
 Ce script est indépendant des paquets Debian `bdwn` : il ne les utilise pas et
 n'en a pas besoin.
@@ -153,6 +155,57 @@ La configuration est enregistrée, puis le script propose :
 
 Répondez oui aux deux. Si la clé publique n'a pas encore été ajoutée sur le
 serveur, le test échoue : relancez-le plus tard depuis le menu.
+
+## Fenêtre de configuration
+
+Tout ce que l'assistant demande peut aussi se régler dans une fenêtre :
+
+```sh
+python3 bdwn_portable.py gui      # Linux
+```
+
+```powershell
+python bdwn_portable.py gui       # Windows
+```
+
+La fenêtre réunit l'adresse du serveur, la clé SSH, la phrase de passe, les
+dossiers à sauvegarder, les exclusions, la rétention et l'heure de la
+sauvegarde. Les boutons font exactement ce que fait la ligne de commande, en
+appelant les mêmes fonctions :
+
+- **Générer une clé** crée la clé `ed25519` dans le dossier de configuration et
+  remplit le champ ; **Voir la clé publique** affiche la ligne à coller dans le
+  `authorized_keys` du serveur.
+- **Générer** crée une phrase de passe solide et la rend visible, le temps de
+  la noter. Notez-la ailleurs que sur cet ordinateur : sans elle, les
+  sauvegardes sont définitivement illisibles.
+- **Tester la connexion** interroge le serveur et affiche la même explication
+  que `bdwn_portable.py test`.
+- **Installer** / **Retirer** / **État** pilotent la tâche planifiée ou le
+  timer systemd.
+
+Chaque bouton enregistre d'abord le formulaire : la clé, le test et la
+planification lisent les fichiers sur le disque, jamais les champs à l'écran.
+Les opérations lentes tournent dans un thread, donc la fenêtre ne gèle pas
+pendant un test de connexion.
+
+Sauvegarder, restaurer et lister les snapshots restent en ligne de commande ou
+dans le menu : la fenêtre ne sert qu'à configurer.
+
+Sous Linux, tkinter est un paquet séparé. S'il manque, la fenêtre le dit et
+n'empêche rien d'autre de fonctionner :
+
+```sh
+sudo apt install python3-tk
+```
+
+### Mode système dans la fenêtre
+
+En mode système (`--system`), la fenêtre écrit dans `/etc` ou
+`C:\ProgramData` et installe une tâche planifiée pour tout l'ordinateur, ce qui
+demande des droits administrateur. Lancée sans ces droits, elle affiche un
+bouton **Relancer en administrateur** sous Windows, qui la rouvre via UAC. Sous
+Linux, relancez-la avec `sudo`.
 
 ## Utilisation au quotidien
 
@@ -421,6 +474,39 @@ python3 bdwn_portable.py schedule remove
 Supprimez ensuite le dossier de configuration (voir
 [Où sont les fichiers](#où-sont-les-fichiers)) et le fichier
 `bdwn_portable.py`. Les sauvegardes restent sur le serveur.
+
+## Construire un exe Windows
+
+Pour les postes où installer Python n'est pas souhaitable, le script se fige en
+un exécutable autonome. L'exe ne contient que de la bibliothèque standard :
+PyInstaller n'est qu'un outil de construction, pas une dépendance du programme.
+
+Sur une machine Windows disposant de Python :
+
+```powershell
+pip install pyinstaller
+pyinstaller --onefile --windowed --name bdwn-portable bdwn_portable.py
+```
+
+L'exe apparaît dans `dist\bdwn-portable.exe`. Lancé par un double-clic, il
+ouvre directement la fenêtre de configuration, puisqu'il n'a aucune console où
+afficher le menu. Les sous-commandes restent disponibles depuis un terminal :
+
+```powershell
+.\bdwn-portable.exe test
+.\bdwn-portable.exe backup
+```
+
+restic et le client OpenSSH restent nécessaires : ils ne sont pas inclus dans
+l'exe.
+
+La tâche planifiée créée depuis l'exe lance **l'exe lui-même**, pas Python : un
+programme figé n'a pas de fichier `.py` à relancer. Déplacer l'exe casse donc
+la planification, exactement comme déplacer le script : réinstallez-la depuis
+la fenêtre ou avec `bdwn-portable.exe schedule install`.
+
+Windows affichera un avertissement SmartScreen tant que l'exe n'est pas signé
+par un certificat de signature de code.
 
 ## Limites connues
 

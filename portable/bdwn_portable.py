@@ -8,22 +8,31 @@ needs only Python 3.11+, restic and the OpenSSH client.
 """
 # pylint: disable=too-many-lines
 
+# Annotations are never evaluated at runtime: the graphical part is annotated
+# with tkinter types, and tkinter may well not be installed (python3-tk is a
+# separate package on Debian), which would otherwise break the whole module.
+from __future__ import annotations
+
 import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from getpass import getpass, getuser
+from io import StringIO
 from json import dumps, loads
 from locale import getlocale
 from logging import INFO, Formatter, StreamHandler, getLogger
 from logging.handlers import RotatingFileHandler
 from os import environ
 from pathlib import Path
+from queue import Queue
 from secrets import token_urlsafe
 from shutil import which
 from socket import gethostname
 from subprocess import DEVNULL, PIPE, STDOUT, CompletedProcess, Popen, run
+from threading import Thread
 from time import sleep as time_sleep
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,7 +40,19 @@ from urllib.parse import urlsplit
 if sys.platform != "win32":
     from os import geteuid  # pylint: disable=ungrouped-imports
 
-VERSION = "0.1.0"
+# tkinter is a separate package on Debian (python3-tk) and may be missing: the
+# command line must keep working without it, so the failure is remembered here
+# and only reported by the 'gui' command.
+try:
+    from tkinter import (BOTH, END, LEFT, RIGHT, BooleanVar, IntVar, Listbox, StringVar, TclError,
+                         Tk, W, X, filedialog)
+    from tkinter.scrolledtext import ScrolledText
+    from tkinter.ttk import Button, Checkbutton, Entry, Frame, Label, Labelframe, Spinbox
+    TK_IMPORT_ERROR = ""
+except ImportError as tk_exc:  # pragma: no cover - depends on the installed packages
+    TK_IMPORT_ERROR = str(tk_exc)
+
+VERSION = "0.2.0"
 
 APP = "bdwn-portable"
 HOST_ALIAS = "bdwn-portable-target"
@@ -188,6 +209,44 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ret_monthly": "Monthly backups to keep",
         "saved": "Saved.",
         "pubkey_error": "Cannot read the public key: {error}",
+        "gui_title": "bdwn-portable - configuration",
+        "gui_mode": "Mode: {mode}",
+        "gui_mode_user": "this user",
+        "gui_mode_system": "whole computer",
+        "gui_server": "Server",
+        "gui_server_url": "SFTP address",
+        "gui_key": "SSH key",
+        "gui_key_path": "Private key",
+        "gui_key_generate": "Generate a key",
+        "gui_key_choose": "Choose a file",
+        "gui_key_show": "Show the public key",
+        "gui_pass": "Encryption passphrase",
+        "gui_pass_generate": "Generate",
+        "gui_pass_show": "Show",
+        "gui_pass_hide": "Hide",
+        "gui_paths": "Folders to back up",
+        "gui_paths_add": "Add a folder",
+        "gui_paths_remove": "Remove",
+        "gui_excludes": "Excluded patterns, one per line",
+        "gui_retention": "Backups to keep",
+        "gui_schedule": "Automatic backup",
+        "gui_schedule_time": "Time (HH:MM)",
+        "gui_schedule_install": "Install",
+        "gui_schedule_remove": "Remove",
+        "gui_schedule_status": "Status",
+        "gui_vss": "Volume snapshots (open files)",
+        "gui_test": "Test the connection",
+        "gui_save": "Save",
+        "gui_saved": "Configuration saved in {path}.",
+        "gui_no_paths": "Add at least one folder to back up.",
+        "gui_busy": "An operation is already running, wait for it to finish.",
+        "gui_save_first": "Save the configuration before using this.",
+        "gui_failed": "The operation failed.",
+        "gui_config_error": "Cannot read {path}: {error}. The form starts empty.",
+        "gui_elevate": "Restart as administrator",
+        "gui_elevate_failed": "Could not restart as administrator: {error}",
+        "gui_missing_tk": "The graphical interface needs tkinter. Install it with:\n"
+                          "    sudo apt install python3-tk",
     },
     "fr": {
         "error": "Erreur : {error}",
@@ -318,6 +377,44 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ret_monthly": "Sauvegardes mensuelles a garder",
         "saved": "Enregistre.",
         "pubkey_error": "Impossible de lire la cle publique : {error}",
+        "gui_title": "bdwn-portable - configuration",
+        "gui_mode": "Mode : {mode}",
+        "gui_mode_user": "cet utilisateur",
+        "gui_mode_system": "tout l'ordinateur",
+        "gui_server": "Serveur",
+        "gui_server_url": "Adresse SFTP",
+        "gui_key": "Cle SSH",
+        "gui_key_path": "Cle privee",
+        "gui_key_generate": "Generer une cle",
+        "gui_key_choose": "Choisir un fichier",
+        "gui_key_show": "Voir la cle publique",
+        "gui_pass": "Phrase de passe de chiffrement",
+        "gui_pass_generate": "Generer",
+        "gui_pass_show": "Afficher",
+        "gui_pass_hide": "Masquer",
+        "gui_paths": "Dossiers a sauvegarder",
+        "gui_paths_add": "Ajouter un dossier",
+        "gui_paths_remove": "Retirer",
+        "gui_excludes": "Exclusions, une par ligne",
+        "gui_retention": "Sauvegardes a garder",
+        "gui_schedule": "Sauvegarde automatique",
+        "gui_schedule_time": "Heure (HH:MM)",
+        "gui_schedule_install": "Installer",
+        "gui_schedule_remove": "Retirer",
+        "gui_schedule_status": "Etat",
+        "gui_vss": "Cliches instantanes (fichiers ouverts)",
+        "gui_test": "Tester la connexion",
+        "gui_save": "Enregistrer",
+        "gui_saved": "Configuration enregistree dans {path}.",
+        "gui_no_paths": "Ajoutez au moins un dossier a sauvegarder.",
+        "gui_busy": "Une operation est deja en cours, attendez la fin.",
+        "gui_save_first": "Enregistrez la configuration avant d'utiliser ceci.",
+        "gui_failed": "L'operation a echoue.",
+        "gui_config_error": "Lecture impossible de {path} : {error}. Le formulaire demarre vide.",
+        "gui_elevate": "Relancer en administrateur",
+        "gui_elevate_failed": "Impossible de relancer en administrateur : {error}",
+        "gui_missing_tk": "L'interface graphique a besoin de tkinter. Installez-le avec :\n"
+                          "    sudo apt install python3-tk",
     },
 }
 
@@ -1397,6 +1494,395 @@ def menu(session: Session) -> int:
 # Command line
 # ---------------------------------------------------------------------------
 
+# The tkinter names used below are bound only when the import at the top of the
+# file succeeded, which run_gui checks before building any window.
+class ConfigWindow:
+    # pylint: disable=attribute-defined-outside-init,possibly-used-before-assignment
+    """The whole configuration in one window, plus key, test and scheduling.
+
+    It holds no backup logic of its own: every button calls the same functions
+    the command line calls, so the two can never drift apart. The slow ones
+    (key generation, connection test, scheduler) run in a worker thread,
+    because tkinter is frozen for as long as a callback runs.
+    """
+
+    def __init__(self, config_path: Path, system: bool, lang: str) -> None:
+        self.config_path = config_path
+        self.system = system
+        self.busy = False
+        self.load_error = ""
+        # Read the configuration before building anything: it carries the
+        # language the labels must be written in.
+        self.loaded = self._read_config()
+        self.lang = (self.loaded.lang if self.loaded else "") or lang
+        self.root = Tk()
+        self.root.title(self._t("gui_title"))
+        self.root.minsize(660, 600)
+        self.server = StringVar()
+        self.key_path = StringVar()
+        self.passphrase = StringVar()
+        self.schedule_time = StringVar(value="12:30")
+        self.keep = {"daily": IntVar(value=7), "weekly": IntVar(value=4),
+                     "monthly": IntVar(value=6)}
+        self.use_vss = BooleanVar(value=False)
+        self._build()
+        if self.loaded:
+            self._fill(self.loaded)
+        else:
+            self.excludes_box.insert(END, "\n".join(DEFAULT_EXCLUDES) + "\n")
+
+    # -- helpers ------------------------------------------------------------
+
+    def _t(self, key: str, **kwargs: object) -> str:
+        return t(key, self.lang, **kwargs)
+
+    def _read_config(self) -> Config | None:
+        """The saved configuration, or None when there is none to start from."""
+        if not self.config_path.is_file():
+            return None
+        try:
+            return load_config(self.config_path)
+        except (OSError, ValueError) as exc:
+            # The window does not exist yet: keep the reason for _build to log.
+            self.load_error = str(exc)
+            return None
+
+    @staticmethod
+    def _group(parent: Frame, title: str) -> Labelframe:
+        group = Labelframe(parent, text=title, padding=8)
+        group.pack(fill=X, pady=4)
+        return group
+
+    def _log(self, message: str) -> None:
+        """Append to the log area, which is the only output the window has."""
+        self.log_box.configure(state="normal")
+        self.log_box.insert(END, message.rstrip() + "\n")
+        self.log_box.see(END)
+        self.log_box.configure(state="disabled")
+
+    def _background(self, work: Callable[[], str],
+                    done: Callable[[str], None] | None = None) -> None:
+        """Run a slow operation off the main thread, then report what it returns.
+
+        Widgets are never touched from the thread: the result travels through a
+        queue that the main loop polls, which is the only thread-safe way in.
+        'done' runs on the main loop and defaults to logging the message.
+        """
+        if self.busy:
+            self._log(self._t("gui_busy"))
+            return
+        self.busy = True
+        results: Queue[str] = Queue()
+
+        def target() -> None:
+            try:
+                results.put(work())
+            except (OSError, ValueError, RuntimeError) as exc:
+                results.put(self._t("error", error=exc))
+
+        def poll() -> None:
+            if results.empty():
+                self.root.after(100, poll)
+                return
+            self.busy = False
+            (done or self._log)(results.get())
+
+        Thread(target=target, daemon=True).start()
+        self.root.after(100, poll)
+
+    def _tools_or_message(self, session: Session) -> Tools | str:
+        """The external programs, or the message saying which one is missing."""
+        tools = session.tools(interactive=False)
+        if tools is not None:
+            return tools
+        return self._t("tools_missing_windows" if sys.platform == "win32"
+                       else "tools_missing_linux")
+
+    def _captured(self, work: Callable[[], bool]) -> str:
+        """Run a command line function and return what it printed.
+
+        schedule_install and its siblings report by printing, and a windowed
+        build has no stdout to print on: sys.stdout is None under pythonw.exe
+        and under a PyInstaller --windowed executable, where a bare print()
+        raises. Capturing is both the fix and the way into the log. Only one
+        operation runs at a time (see _background), so the global redirection
+        cannot catch another thread's output.
+        """
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            ok = work()
+        return buffer.getvalue().strip() or self._t("saved" if ok else "gui_failed")
+
+    # -- widgets ------------------------------------------------------------
+
+    def _build(self) -> None:
+        frame = Frame(self.root, padding=10)
+        frame.pack(fill=BOTH, expand=True)
+        mode = self._t("gui_mode_system" if self.system else "gui_mode_user")
+        Label(frame, text=self._t("gui_mode", mode=mode)).pack(anchor=W)
+        self._build_server(frame)
+        self._build_paths(frame)
+        self._build_schedule(frame)
+        self._build_actions(frame)
+        if self.load_error:
+            self._log(self._t("gui_config_error", path=self.config_path, error=self.load_error))
+
+    def _build_server(self, parent: Frame) -> None:
+        group = self._group(parent, self._t("gui_server"))
+        Label(group, text=self._t("gui_server_url")).pack(anchor=W)
+        Entry(group, textvariable=self.server).pack(fill=X)
+
+        group = self._group(parent, self._t("gui_key"))
+        Label(group, text=self._t("gui_key_path")).pack(anchor=W)
+        Entry(group, textvariable=self.key_path).pack(fill=X)
+        row = Frame(group)
+        row.pack(fill=X, pady=(6, 0))
+        Button(row, text=self._t("gui_key_generate"), command=self._on_key).pack(side=LEFT)
+        Button(row, text=self._t("gui_key_choose"), command=self._on_key_choose).pack(side=LEFT)
+        Button(row, text=self._t("gui_key_show"), command=self._on_pubkey).pack(side=LEFT)
+
+        group = self._group(parent, self._t("gui_pass"))
+        self.pass_entry = Entry(group, textvariable=self.passphrase, show="*")
+        self.pass_entry.pack(fill=X)
+        row = Frame(group)
+        row.pack(fill=X, pady=(6, 0))
+        Button(row, text=self._t("gui_pass_generate"), command=self._on_passphrase).pack(side=LEFT)
+        self.pass_button = Button(row, text=self._t("gui_pass_show"), command=self._on_pass_show)
+        self.pass_button.pack(side=LEFT)
+        Label(group, text=self._t("setup_pass_warning"), wraplength=600).pack(anchor=W, pady=(6, 0))
+
+    def _build_paths(self, parent: Frame) -> None:
+        group = self._group(parent, self._t("gui_paths"))
+        self.paths_box = Listbox(group, height=5)
+        self.paths_box.pack(fill=X)
+        row = Frame(group)
+        row.pack(fill=X, pady=(6, 0))
+        Button(row, text=self._t("gui_paths_add"), command=self._on_path_add).pack(side=LEFT)
+        Button(row, text=self._t("gui_paths_remove"), command=self._on_path_remove).pack(side=LEFT)
+
+        group = self._group(parent, self._t("gui_excludes"))
+        self.excludes_box = ScrolledText(group, height=5, wrap="none")
+        self.excludes_box.pack(fill=X)
+
+    def _build_schedule(self, parent: Frame) -> None:
+        group = self._group(parent, self._t("gui_retention"))
+        row = Frame(group)
+        row.pack(fill=X)
+        for name, key in (("daily", "ret_daily"), ("weekly", "ret_weekly"),
+                          ("monthly", "ret_monthly")):
+            Label(row, text=self._t(key)).pack(side=LEFT)
+            Spinbox(row, from_=0, to=999, width=5,
+                    textvariable=self.keep[name]).pack(side=LEFT, padx=(4, 12))
+
+        group = self._group(parent, self._t("gui_schedule"))
+        row = Frame(group)
+        row.pack(fill=X)
+        Label(row, text=self._t("gui_schedule_time")).pack(side=LEFT)
+        Entry(row, textvariable=self.schedule_time, width=8).pack(side=LEFT, padx=(4, 12))
+        Button(row, text=self._t("gui_schedule_install"),
+               command=lambda: self._on_schedule("install")).pack(side=LEFT)
+        Button(row, text=self._t("gui_schedule_remove"),
+               command=lambda: self._on_schedule("remove")).pack(side=LEFT)
+        Button(row, text=self._t("gui_schedule_status"),
+               command=lambda: self._on_schedule("status")).pack(side=LEFT)
+        # VSS needs the SYSTEM scheduled task: it is meaningless in user mode.
+        if sys.platform == "win32" and self.system:
+            Checkbutton(group, text=self._t("gui_vss"),
+                        variable=self.use_vss).pack(anchor=W, pady=(6, 0))
+
+    def _build_actions(self, parent: Frame) -> None:
+        row = Frame(parent)
+        row.pack(fill=X, pady=6)
+        Button(row, text=self._t("gui_save"), command=self._on_save).pack(side=LEFT)
+        Button(row, text=self._t("gui_test"), command=self._on_test).pack(side=LEFT)
+        # Only Windows can hand the window over to an elevated process; on
+        # Linux the need_admin message already says to use sudo.
+        if sys.platform == "win32" and self.system and not is_admin():
+            Button(row, text=self._t("gui_elevate"), command=self._on_elevate).pack(side=RIGHT)
+        self.log_box = ScrolledText(parent, height=8, state="disabled", wrap="word")
+        self.log_box.pack(fill=BOTH, expand=True)
+
+    # -- form <-> configuration ----------------------------------------------
+
+    def _fill(self, cfg: Config) -> None:
+        """Show a saved configuration in the form."""
+        self.server.set(server_url(cfg))
+        self.key_path.set(cfg.key_path)
+        self.passphrase.set(cfg.restic_password)
+        self.schedule_time.set(cfg.schedule_time)
+        for name, value in (("daily", cfg.keep_daily), ("weekly", cfg.keep_weekly),
+                            ("monthly", cfg.keep_monthly)):
+            self.keep[name].set(value)
+        self.use_vss.set(cfg.use_vss)
+        self.paths_box.delete(0, END)
+        for path in cfg.paths:
+            self.paths_box.insert(END, path)
+        self.excludes_box.delete("1.0", END)
+        self.excludes_box.insert(END, "\n".join(cfg.excludes) + "\n")
+
+    def _collect(self) -> Config:
+        """The form as a Config. ValueError or TclError when a field is wrong."""
+        user, host, port, path = parse_server_url(self.server.get())
+        excludes = [line.strip() for line in self.excludes_box.get("1.0", END).splitlines()
+                    if line.strip()]
+        return Config(
+            user=user, host=host, path=path, key_path=self.key_path.get().strip(),
+            restic_password=self.passphrase.get(), port=port,
+            paths=list(self.paths_box.get(0, END)), excludes=excludes,
+            keep_daily=self.keep["daily"].get(), keep_weekly=self.keep["weekly"].get(),
+            keep_monthly=self.keep["monthly"].get(),
+            schedule_time=parse_time(self.schedule_time.get()),
+            use_vss=self.use_vss.get(), lang=self.lang, system=self.system,
+        )
+
+    def _session(self) -> Session | None:
+        """A Session built from the form, or None once the reason is logged."""
+        try:
+            cfg = self._collect()
+        except (ValueError, TclError) as exc:
+            self._log(self._t("error", error=exc))
+            return None
+        if not cfg.paths:
+            self._log(self._t("gui_no_paths"))
+            return None
+        return Session(cfg, self.config_path, self.lang)
+
+    def _saved_session(self) -> Session | None:
+        """Save the form first: the key, the test and the scheduler all read
+        the files on disk, never the widgets."""
+        session = self._session()
+        if session is None:
+            return None
+        session.save()
+        return session
+
+    # -- actions --------------------------------------------------------------
+
+    def _on_save(self) -> None:
+        if self._saved_session() is not None:
+            self._log(self._t("gui_saved", path=self.config_path))
+
+    def _on_test(self) -> None:
+        session = self._saved_session()
+        if session is None:
+            return
+        self._log(self._t("test_running", host=session.cfg.host))
+
+        def work() -> str:
+            tools = self._tools_or_message(session)
+            if isinstance(tools, str):
+                return tools
+            return test_result(session, tools)[1]
+
+        self._background(work)
+
+    def _on_key(self) -> None:
+        """Generate the ed25519 key of the configuration directory."""
+        session = self._saved_session()
+        if session is None:
+            return
+
+        def work() -> str:
+            tools = self._tools_or_message(session)
+            if isinstance(tools, str):
+                return tools
+            return self._t("key_generated", path=ensure_key(tools, session.config_dir,
+                                                            self.system))
+
+        def done(message: str) -> None:
+            # Back on the main loop: only here may a widget be touched.
+            key = session.config_dir / "id_ed25519"
+            if key.is_file():
+                self.key_path.set(str(key))
+            self._log(message)
+
+        self._background(work, done)
+
+    def _on_key_choose(self) -> None:
+        chosen = filedialog.askopenfilename(title=self._t("gui_key_choose"))
+        if chosen:
+            self.key_path.set(chosen)
+
+    def _on_pubkey(self) -> None:
+        """Show the public key to paste on the server."""
+        session = self._saved_session()
+        if session is None:
+            return
+
+        def work() -> str:
+            tools = self._tools_or_message(session)
+            if isinstance(tools, str):
+                return tools
+            return (self._t("key_send", user=session.cfg.user) + "\n"
+                    + public_key(tools, session.cfg.key_path))
+
+        self._background(work)
+
+    def _on_passphrase(self) -> None:
+        self.passphrase.set(generate_passphrase())
+        self.pass_entry.configure(show="")
+        self.pass_button.configure(text=self._t("gui_pass_hide"))
+
+    def _on_pass_show(self) -> None:
+        hidden = self.pass_entry.cget("show") == "*"
+        self.pass_entry.configure(show="" if hidden else "*")
+        self.pass_button.configure(text=self._t("gui_pass_hide" if hidden else "gui_pass_show"))
+
+    def _on_path_add(self) -> None:
+        chosen = filedialog.askdirectory(title=self._t("gui_paths_add"))
+        if chosen and chosen not in self.paths_box.get(0, END):
+            self.paths_box.insert(END, chosen)
+
+    def _on_path_remove(self) -> None:
+        for index in reversed(self.paths_box.curselection()):
+            self.paths_box.delete(index)
+
+    def _on_schedule(self, action: str) -> None:
+        session = self._saved_session()
+        if session is None:
+            return
+        if session.cfg.system and not is_admin():
+            self._log(self._t("need_admin"))
+            return
+        actions: dict[str, Callable[[], bool]] = {
+            "install": lambda: schedule_install(session, interactive=False),
+            "remove": lambda: schedule_remove(session),
+            "status": lambda: schedule_status(session),
+        }
+        self._background(lambda: self._captured(actions[action]))
+
+    def _on_elevate(self) -> None:
+        """Restart the window as administrator. The button exists on Windows
+        only, where this is the equivalent of sudo for a graphical program."""
+        if sys.platform == "win32":
+            from ctypes import windll  # pylint: disable=import-outside-toplevel
+            program, script = scheduler_target()
+            target = f'"{script}" ' if script is not None else ""
+            arguments = f'{target}--system --config "{self.config_path}" gui'
+            try:
+                windll.shell32.ShellExecuteW(None, "runas", program, arguments, None, 1)
+            except OSError as exc:
+                self._log(self._t("gui_elevate_failed", error=exc))
+                return
+            self.root.destroy()
+
+    def run(self) -> int:
+        self.root.mainloop()
+        return 0
+
+
+def run_gui(config_path: Path, system: bool, lang: str) -> int:
+    """Open the configuration window. 1 when tkinter is not installed."""
+    if TK_IMPORT_ERROR:
+        logger.error(t("gui_missing_tk", lang))
+        return 1
+    return ConfigWindow(config_path, system, lang).run()
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
 def build_parser() -> ArgumentParser:
     parser = ArgumentParser(prog="bdwn_portable.py",
                             description="Encrypted backups to an SFTP server with restic.")
@@ -1421,6 +1907,7 @@ def build_parser() -> ArgumentParser:
     excludes.add_argument("params", nargs="*", help="add PATTERN | remove N")
     schedule = sub.add_parser("schedule", help="manage the daily scheduled backup")
     schedule.add_argument("action", choices=["install", "remove", "status"])
+    sub.add_parser("gui", help="configure in a window (needs tkinter)")
     sub.add_parser("menu", help="interactive menu (default)")
     return parser
 
@@ -1453,6 +1940,10 @@ def run_command(session: Session, args: Namespace) -> int:
 def dispatch(args: Namespace, config_path: Path, system: bool, lang: str) -> int:
     if args.command == "setup":
         return 0 if setup_wizard(config_path, system, lang) else 1
+    # The window is also the way to create the first configuration, so it runs
+    # before the check below.
+    if args.command == "gui":
+        return run_gui(config_path, system, lang)
     if not config_path.exists():
         if args.command not in (None, "menu"):
             logger.error(t("no_config", lang, path=config_path))
@@ -1465,6 +1956,10 @@ def dispatch(args: Namespace, config_path: Path, system: bool, lang: str) -> int
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Started by a double click on a windowed build: there is no console to run
+    # the wizard or the menu in, so the window is the only sensible default.
+    if args.command is None and getattr(sys, "frozen", False):
+        args.command = "gui"
     logger.setLevel(INFO)
     logger.handlers.clear()
     if sys.stderr is not None:  # None under pythonw.exe
