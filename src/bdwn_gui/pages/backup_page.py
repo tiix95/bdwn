@@ -3,6 +3,12 @@
 The output of 'bdwn backup --verbose' is streamed into the log as it is
 produced, which is the whole point of the page: a backup over SFTP takes
 minutes and the admin must see it progress.
+
+For the same reason the start and the end of a run are also sent to the
+notification daemon of the session: minutes in, the window is rarely the one in
+front. The notification is best effort and never fails the run, see
+bdwn_gui.notify. A repository check goes through the same code path, so it is
+announced the same way.
 """
 
 from collections.abc import Callable
@@ -14,6 +20,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gtk  # noqa: E402  (after require_version)
 
+from bdwn_gui.notify import notify  # noqa: E402
 from bdwn_gui.pages import LogView, error_text, toolbar  # noqa: E402
 from bdwn_gui.runner import Command, backup, check  # noqa: E402
 from bdwn_gui.task import stream  # noqa: E402
@@ -84,6 +91,7 @@ class BackupPage(Gtk.Box):
         self._command = command
         self._set_running(True, f"{what} running...")
         self._banner.set_revealed(False)
+        notify(f"{what} started", "The output is in the Backup page of BackDown.")
         stream(command, self._log.append, lambda code: self._on_done(what, code))
 
     def _stop(self) -> None:
@@ -96,9 +104,12 @@ class BackupPage(Gtk.Box):
         if code == 0:
             self._set_running(False, f"{what} finished successfully")
             self._on_toast(f"{what} finished successfully")
+            notify(f"{what} finished successfully")
             return
         self._set_running(False, f"{what} failed with exit code {code}")
         self._fail(f"{what} failed with exit code {code}. See the log below.")
+        # Critical: a failed backup must stay on screen until it is acted upon.
+        notify(f"{what} failed", f"Exit code {code}. See the log in BackDown.", critical=True)
 
     def _fail(self, message: str) -> None:
         self._banner.set_title(message)

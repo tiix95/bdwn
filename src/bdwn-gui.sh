@@ -12,9 +12,11 @@
 # DISPLAY and XAUTHORITY (the action is annotated allow_gui): WAYLAND_DISPLAY
 # and XDG_RUNTIME_DIR are dropped, so on a Wayland session the privileged
 # process would fall back to XWayland and need an X cookie it usually cannot
-# find. Since the wrapper re-executes itself, the socket is handed to the
-# privileged branch as an argument and re-exported there; pkexec still runs
-# /usr/bin/bdwn-gui, which is what the polkit action matches on.
+# find. DBUS_SESSION_BUS_ADDRESS goes the same way, and without it there is no
+# notification daemon to announce a backup to. Since the wrapper re-executes
+# itself, both are handed to the privileged branch as arguments and re-exported
+# there; pkexec still runs /usr/bin/bdwn-gui, which is what the polkit action
+# matches on.
 #
 # All the remaining arguments are passed through to the Python module.
 set -eu
@@ -33,6 +35,19 @@ if [ "$(id -u)" != "0" ]; then
         die "pkexec not found, start it as root instead"
 
     RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+    # Desktop notifications: DBUS_SESSION_BUS_ADDRESS is dropped as well, and
+    # without it the application has no notification daemon to talk to. Root is
+    # allowed on the user's session bus (dbus treats uid 0 as a superset of any
+    # user), so the address goes across the same way. Sessions that do not
+    # export it still have the bus at its standard place.
+    bus="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [ -z "$bus" ] && [ -S "${RUNTIME_DIR}/bus" ]; then
+        bus="unix:path=${RUNTIME_DIR}/bus"
+    fi
+    if [ -n "$bus" ]; then
+        set -- --session-bus "$bus" "$@"
+    fi
 
     # Wayland: resolve the socket to an absolute path. libwayland connects
     # straight to it when WAYLAND_DISPLAY is absolute, so the privileged
@@ -86,6 +101,12 @@ while [ $# -gt 0 ]; do
         [ -S "$1" ] || die "not a socket: $1"
         WAYLAND_DISPLAY="$1"
         export WAYLAND_DISPLAY
+        ;;
+    --session-bus)
+        shift
+        [ $# -gt 0 ] || die "--session-bus needs an address"
+        DBUS_SESSION_BUS_ADDRESS="$1"
+        export DBUS_SESSION_BUS_ADDRESS
         ;;
     *) break ;;
     esac

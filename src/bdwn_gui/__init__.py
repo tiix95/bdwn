@@ -7,4 +7,4 @@ its own; it runs as root (through pkexec) because the config file holds the
 restic passphrase and is readable by root only.
 """
 
-__version__ = "0.18.0"
+__version__ = "0.20.0"

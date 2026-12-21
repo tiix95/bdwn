@@ -765,6 +765,28 @@ rm /etc/polkit-1/rules.d/49-bdwn-gui.rules
 Deletions and local edits survive package upgrades, which only seed the file on
 first install. A purge of `bdwn-gui` removes it.
 
+### Notifications
+
+Starting a backup from the Backup page sends a desktop notification, and so
+does its end: a run takes minutes, and the window is rarely the one in front
+when it finishes. The end replaces the start in place rather than stacking a
+second bubble, and a failure is sent as `critical`, so it stays on screen until
+it is acted upon. A repository check goes through the same code path and is
+announced the same way.
+
+They go to `org.freedesktop.Notifications` on the session bus. `pkexec` drops
+`DBUS_SESSION_BUS_ADDRESS` along with the rest of the environment, so the
+wrapper hands the address to its own privileged branch (`--session-bus`); root
+is allowed on the user's session bus, dbus treating uid 0 as a superset of any
+user. A session that does not export the variable is still found at
+`$XDG_RUNTIME_DIR/bus`.
+
+A notification never fails a run. No bus, no daemon on it, or a daemon
+refusing the call: the reason is written once on stderr, and the backup carries
+on exactly as before. This is a convenience of `bdwn-gui`, which runs on
+workstations; the `bdwn` command line tool that runs on servers has no
+notification code and no D-Bus dependency.
+
 ### Pages
 
 **Configuration** holds every setting of `/etc/bdwn/bdwn.conf` the application
