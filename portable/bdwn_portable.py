@@ -484,6 +484,18 @@ def parse_server_url(url: str) -> tuple[str, str, int, str]:
     return user, host, port, path
 
 
+def server_url(cfg: Config) -> str:
+    """Format the server fields back into an address parse_server_url accepts.
+
+    A relative path can only be written as user@host:path, a form that carries
+    no port: the input grammar has the same limitation, so nothing a user could
+    have typed is lost on the way back.
+    """
+    if cfg.path.startswith("/"):
+        return f"sftp://{cfg.user}@{cfg.host}:{cfg.port}{cfg.path}"
+    return f"{cfg.user}@{cfg.host}:{cfg.path}"
+
+
 def parse_time(value: str) -> str:
     """Validate a HH:MM time and return it normalized (e.g. 9:05 -> 09:05)."""
     hours, colon, minutes = value.strip().partition(":")
@@ -860,26 +872,35 @@ def cmd_backup(session: Session, scheduled: bool) -> bool:
     return run_backup(session, tools)
 
 
+def test_result(session: Session, tools: Tools) -> tuple[bool, str]:
+    """Probe the repository and turn restic's answer into one explained line.
+
+    A missing repository counts as a success: the server answered, the key was
+    accepted, and the first backup is what creates the repository.
+    """
+    code, output = probe_repo(session.cfg, tools)
+    if code == 0:
+        return True, session.msg("test_ok")
+    if _repo_missing(code, output):
+        return True, session.msg("test_repo_missing")
+    if code == RESTIC_WRONG_PASSWORD or "wrong password" in output:
+        return False, session.msg("test_wrong_password")
+    if "Permission denied" in output:
+        return False, session.msg("test_auth", user=session.cfg.user)
+    if "Host key verification failed" in output or "IDENTIFICATION HAS CHANGED" in output:
+        return False, session.msg("test_hostkey", path=session.config_dir / "known_hosts")
+    return False, session.msg("test_unreachable", output=output.strip())
+
+
 def cmd_test(session: Session) -> bool:
     """Check the server, the key and the repository, and explain the result."""
     tools = session.tools()
     if tools is None:
         return False
     print(session.msg("test_running", host=session.cfg.host))
-    code, output = probe_repo(session.cfg, tools)
-    if code == 0:
-        print(session.msg("test_ok"))
-    elif _repo_missing(code, output):
-        print(session.msg("test_repo_missing"))
-    elif code == RESTIC_WRONG_PASSWORD or "wrong password" in output:
-        print(session.msg("test_wrong_password"))
-    elif "Permission denied" in output:
-        print(session.msg("test_auth", user=session.cfg.user))
-    elif "Host key verification failed" in output or "IDENTIFICATION HAS CHANGED" in output:
-        print(session.msg("test_hostkey", path=session.config_dir / "known_hosts"))
-    else:
-        print(session.msg("test_unreachable", output=output.strip()))
-    return code == 0 or _repo_missing(code, output)
+    ok, message = test_result(session, tools)
+    print(message)
+    return ok
 
 
 def list_snapshots(session: Session, tools: Tools) -> list[dict[str, Any]] | None:
@@ -974,7 +995,7 @@ def _report(session: Session, result: CompletedProcess[str], ok_message: str) ->
     return True
 
 
-def schedule_install(session: Session) -> bool:
+def schedule_install(session: Session, interactive: bool = True) -> bool:
     """Install (or update) the daily backup in the OS scheduler."""
     cfg = session.cfg
     if cfg.system and not is_admin():
@@ -995,7 +1016,8 @@ def schedule_install(session: Session) -> bool:
         return False
     if not cfg.system:
         print(session.msg("linger_advice", user=getuser()))
-        if ask_yes(session.msg("linger_offer"), session.lang):
+        # Never prompt when the caller has no console to answer from (the GUI).
+        if interactive and ask_yes(session.msg("linger_offer"), session.lang):
             run(["loginctl", "enable-linger", getuser()], check=False)
     return True
 
@@ -1112,6 +1134,25 @@ def _ask_server(lang: str) -> tuple[str, str, int, str]:
             print(t("setup_bad_url", lang, error=exc))
 
 
+def key_is_usable(tools: Tools, key: Path) -> bool:
+    """True when the private key exists and can be read without a passphrase."""
+    if not key.is_file():
+        return False
+    return run_capture([tools.ssh_keygen, "-y", "-P", "", "-f", str(key)]).returncode == 0
+
+
+def ensure_key(tools: Tools, config_dir: Path, system: bool) -> Path:
+    """The ed25519 key of the config directory, generated on the first call."""
+    key = config_dir / "id_ed25519"
+    if not key.exists():
+        result = run_capture([tools.ssh_keygen, "-t", "ed25519", "-N", "", "-C",
+                              f"{APP}@{gethostname()}", "-f", str(key)])
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip())
+    restrict_permissions(key, system)
+    return key
+
+
 def _ask_key(tools: Tools, config_dir: Path, system: bool, lang: str, user: str) -> str:
     """Existing passphrase-less key, or a new ed25519 key in the config directory."""
     print(t("setup_auth", lang))
@@ -1123,18 +1164,13 @@ def _ask_key(tools: Tools, config_dir: Path, system: bool, lang: str, user: str)
                 print(t("key_missing", lang, path=key))
                 continue
             restrict_permissions(key, system)
-            check = run_capture([tools.ssh_keygen, "-y", "-P", "", "-f", str(key)])
-            if check.returncode == 0:
+            if key_is_usable(tools, key):
                 return str(key)
             print(t("key_has_passphrase", lang))
-    key = config_dir / "id_ed25519"
-    if not key.exists():
-        result = run_capture([tools.ssh_keygen, "-t", "ed25519", "-N", "", "-C",
-                              f"{APP}@{gethostname()}", "-f", str(key)])
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip())
+    existed = (config_dir / "id_ed25519").exists()
+    key = ensure_key(tools, config_dir, system)
+    if not existed:
         print(t("key_generated", lang, path=key))
-    restrict_permissions(key, system)
     print()
     print(t("key_send", lang, user=user))
     print()
