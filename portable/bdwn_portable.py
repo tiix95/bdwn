@@ -52,7 +52,7 @@ try:
 except ImportError as tk_exc:  # pragma: no cover - depends on the installed packages
     TK_IMPORT_ERROR = str(tk_exc)
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 APP = "bdwn-portable"
 HOST_ALIAS = "bdwn-portable-target"
@@ -243,6 +243,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "gui_save_first": "Save the configuration before using this.",
         "gui_failed": "The operation failed.",
         "gui_config_error": "Cannot read {path}: {error}. The form starts empty.",
+        "gui_install_restic": "Install restic",
+        "gui_restic_installing": "Installing restic with winget, this takes a moment...",
+        "gui_restic_installed": "restic installed: {path}",
+        "gui_restic_failed": "winget could not install restic (exit {code}):\n{output}",
+        "winget_missing": "winget is not available on this computer. Install restic by hand "
+                          "from https://restic.net and put restic.exe in the PATH.",
         "gui_elevate": "Restart as administrator",
         "gui_elevate_failed": "Could not restart as administrator: {error}",
         "gui_missing_tk": "The graphical interface needs tkinter. Install it with:\n"
@@ -411,6 +417,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "gui_save_first": "Enregistrez la configuration avant d'utiliser ceci.",
         "gui_failed": "L'operation a echoue.",
         "gui_config_error": "Lecture impossible de {path} : {error}. Le formulaire demarre vide.",
+        "gui_install_restic": "Installer restic",
+        "gui_restic_installing": "Installation de restic avec winget, cela prend un moment...",
+        "gui_restic_installed": "restic installe : {path}",
+        "gui_restic_failed": "winget n'a pas pu installer restic (code {code}) :\n{output}",
+        "winget_missing": "winget n'est pas disponible sur cet ordinateur. Installez restic a la "
+                          "main depuis https://restic.net et placez restic.exe dans le PATH.",
         "gui_elevate": "Relancer en administrateur",
         "gui_elevate_failed": "Impossible de relancer en administrateur : {error}",
         "gui_missing_tk": "L'interface graphique a besoin de tkinter. Installez-le avec :\n"
@@ -820,14 +832,29 @@ def find_program(name: str) -> str | None:
     return None
 
 
+def winget_available() -> bool:
+    """True when winget can be called at all.
+
+    App Installer can be absent or removed, and calling a missing program
+    raises FileNotFoundError: checking first is what turns that into the
+    'install restic by hand' message.
+    """
+    return sys.platform == "win32" and find_program("winget") is not None
+
+
+def winget_restic_args(system: bool) -> list[str]:
+    """winget command line installing restic, machine-wide in system mode."""
+    scope = ["--scope", "machine"] if system else []
+    return ["winget", "install", "--id", "restic.restic", "-e", "--accept-source-agreements",
+            "--accept-package-agreements", *scope]
+
+
 def find_tools(config_dir: Path, lang: str, system: bool, interactive: bool) -> Tools | None:
     """Locate restic and ssh, offering to install restic with winget on Windows."""
     restic = find_program("restic")
-    if (restic is None and sys.platform == "win32" and interactive
+    if (restic is None and winget_available() and interactive
             and ask_yes(t("winget_offer", lang), lang)):
-        scope = ["--scope", "machine"] if system else []
-        run(["winget", "install", "--id", "restic.restic", "-e", "--accept-source-agreements",
-             "--accept-package-agreements", *scope], check=False)
+        run(winget_restic_args(system), check=False)
         restic = find_program("restic")
     ssh = find_program("ssh")
     if restic is None or ssh is None:
@@ -1695,6 +1722,11 @@ class ConfigWindow:
         row.pack(fill=X, pady=6)
         Button(row, text=self._t("gui_save"), command=self._on_save).pack(side=LEFT)
         Button(row, text=self._t("gui_test"), command=self._on_test).pack(side=LEFT)
+        # restic is the one dependency a Windows user cannot be expected to
+        # install from a terminal: the window offers it too, like the wizard.
+        if sys.platform == "win32":
+            Button(row, text=self._t("gui_install_restic"),
+                   command=self._on_install_restic).pack(side=LEFT)
         # Only Windows can hand the window over to an elevated process; on
         # Linux the need_admin message already says to use sudo.
         if sys.platform == "win32" and self.system and not is_admin():
@@ -1797,6 +1829,30 @@ class ConfigWindow:
             self._log(message)
 
         self._background(work, done)
+
+    def _on_install_restic(self) -> None:
+        """Let winget install restic, without leaving the window.
+
+        Machine-wide in system mode, which is why it needs the same rights as
+        the scheduled task it serves.
+        """
+        if self.system and not is_admin():
+            self._log(self._t("need_admin"))
+            return
+        self._log(self._t("gui_restic_installing"))
+
+        def work() -> str:
+            if not winget_available():
+                return self._t("winget_missing")
+            result = run_capture(winget_restic_args(self.system))
+            found = find_program("restic")
+            if found is not None:
+                return self._t("gui_restic_installed", path=found)
+            # winget is chatty: the end of its output holds the reason.
+            output = (result.stdout + result.stderr).strip()
+            return self._t("gui_restic_failed", code=result.returncode, output=output[-500:])
+
+        self._background(work)
 
     def _on_key_choose(self) -> None:
         chosen = filedialog.askopenfilename(title=self._t("gui_key_choose"))

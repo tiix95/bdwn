@@ -49,7 +49,12 @@ dossier personnel. Python 3.11 ou plus récent est nécessaire.
    **Paramètres > Applications > Fonctionnalités facultatives > Client
    OpenSSH**.
 4. restic n'est pas à installer à la main : si le script ne le trouve pas, il
-   propose de l'installer avec winget (`winget install restic.restic`).
+   propose de l'installer avec winget (`winget install restic.restic`), et la
+   fenêtre de configuration a un bouton **Installer restic** qui fait la même
+   chose. Ni l'un ni l'autre n'installe quoi que ce soit sans votre accord. Si
+   winget n'est pas disponible sur la machine, le script le dit et renvoie vers
+   [restic.net](https://restic.net) : il ne tente rien et n'échoue pas sur une
+   erreur Windows obscure.
 
 Copiez `bdwn_portable.py` dans un dossier qui ne bougera plus, par exemple
 `C:\Users\marie\bdwn`. La sauvegarde planifiée retient l'emplacement exact du
@@ -181,6 +186,10 @@ appelant les mêmes fonctions :
   sauvegardes sont définitivement illisibles.
 - **Tester la connexion** interroge le serveur et affiche la même explication
   que `bdwn_portable.py test`.
+- **Installer restic** (Windows) lance `winget install restic.restic` et
+  affiche le résultat dans le journal. En mode système, l'installation est
+  faite pour tout l'ordinateur (`--scope machine`) et demande donc les droits
+  administrateur.
 - **Installer** / **Retirer** / **État** pilotent la tâche planifiée ou le
   timer systemd.
 
