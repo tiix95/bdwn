@@ -41,23 +41,25 @@ Optional (declared as a suggestion, not installed automatically):
 The `bdwn-libvirt` companion package additionally depends on `libvirt-clients`
 and `qemu-utils`, both pulled in automatically when installing `bdwn-libvirt`.
 The `bdwn-server` package depends on `openssh-server`, `openssh-client`,
-`rsync` and `adduser`, and not on `bdwn`.
+`rsync`, `adduser`, `python3` and `python3-jinja2` (the last two for
+`bdwn-webui`), and not on `bdwn`.
 
-The `bdwn-gui` companion package depends on `bdwn`, `python3-gi`,
-`gir1.2-gtk-4.0`, `gir1.2-adw-1`, `adwaita-icon-theme`, `librsvg2-common` and
-`pkexec`. GTK is pulled in by that package only, so a backup server or a
+The `bdwn-gui` companion package depends on `bdwn`, `python3 (>= 3.12)`,
+`python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `adwaita-icon-theme`,
+`librsvg2-common` and `pkexec`. GTK is pulled in by that package only, so a backup server or a
 headless client never installs it. `librsvg2-common` is listed explicitly
 because `adwaita-icon-theme` only recommends it, and without it the icons of
 the interface do not render.
 
 ## Build
 
-One source tree, four binary packages:
+One source tree, four binary packages. From the root of the source tree:
 
 ```sh
-make deb      # build all four packages, see below
-make help     # list available targets
-make clean    # remove build artifacts
+make deb        # build all four packages, see below
+make push-deb   # build, then upload the four packages to the Debian repository
+make help       # list available targets
+make clean      # remove build artifacts
 ```
 
 | Package        | Installed on   | Contents                                                                 |
@@ -65,11 +67,13 @@ make clean    # remove build artifacts
 | `bdwn`         | backup client  | `bdwn` CLI, `bdwn.service`, `bdwn.timer`, examples                        |
 | `bdwn-libvirt` | backup client  | `bdwn-libvirt` plus the per-VM unit templates. Depends on `bdwn`.         |
 | `bdwn-gui`     | backup client  | `bdwn-gui` desktop application, its menu entry and its polkit action. Depends on `bdwn`. |
-| `bdwn-server`  | backup server  | `bdwn-setup-backup-user`, `bdwn-export`, `bdwn-export.service`/`.timer`. Independent of `bdwn`. |
+| `bdwn-server`  | backup server  | `bdwn-setup-backup-user`, `bdwn-export`, `bdwn-webui`, the `bdwn_webui` module and the `bdwn-export.service`/`.timer` and `bdwn-webui.service` units. Independent of `bdwn`. |
 
-Output files are `./bdwn_<version>_all.deb`,
-`./bdwn-libvirt_<version>_all.deb`, `./bdwn-gui_<version>_all.deb` and
-`./bdwn-server_<version>_all.deb`.
+Output files carry the git commit they were built from:
+`./bdwn_<version>+git<commit>_all.deb`,
+`./bdwn-libvirt_<version>+git<commit>_all.deb`,
+`./bdwn-gui_<version>+git<commit>_all.deb` and
+`./bdwn-server_<version>+git<commit>_all.deb`.
 
 ## Install
 
@@ -91,12 +95,10 @@ so they upgrade together:
 apt install ./bdwn_*.deb ./bdwn-libvirt_*.deb
 ```
 
-`bdwn-libvirt` depends on `bdwn` at its own version or newer. Upgrading `bdwn`
-alone is fine; upgrading `bdwn-libvirt` alone, or installing a `bdwn-libvirt`
-newer than the installed `bdwn`, is refused by apt. A `bdwn-libvirt` built
-before this dependency was relaxed still requires the exact same `bdwn`
-version, so the first upgrade past it must name both `.deb` files in one
-command.
+`bdwn-libvirt` depends on `bdwn` at its own version or newer
+(`bdwn (>= ${source:Version})`). Upgrading `bdwn` alone is fine; installing a
+`bdwn-libvirt` newer than the installed `bdwn` is refused by apt, so passing
+both files to the same command keeps the pair valid.
 
 `bdwn-gui` goes on a client with a graphical session, next to `bdwn`, and
 depends on it at its own version or newer:
@@ -113,12 +115,17 @@ The package `postinst` performs first-install setup:
 - Creates the `bdwn` system group and user (home `/var/lib/bdwn`, shell
   `/usr/sbin/nologin`).
 - Seeds `/etc/bdwn/bdwn.conf` from the example, owned `root:root`, mode `0600`
-  (directory `/etc/bdwn` is `root:root`, `0700`). On upgrade from older
-  versions, the looser `0640` root:bdwn permissions are tightened.
+  (directory `/etc/bdwn` is `root:root`, `0700`). In that copy it fills
+  `BDWN_REPO` in as `sftp:<host alias>:/<hostname of this machine>`, the host
+  alias coming from debconf: the repository path is the one
+  `bdwn-setup-backup-user` creates on the backup server for this client.
+  Passphrase and backup paths stay to be filled in by hand.
 - Seeds `/var/lib/bdwn/.ssh/config` from the example, owned `bdwn:bdwn`,
   mode `0600`. The host alias, IP and port placeholders are filled from the
   debconf values (or their defaults), see
-  [Package configuration (debconf)](#package-configuration-debconf).
+  [Package configuration (debconf)](#package-configuration-debconf), and `User`
+  is set to the hostname of the machine, since the remote SFTP account is named
+  after the client it serves.
 - Adds a `<ip> <alias>` line for the backup server to `/etc/hosts`, only if
   the alias is not already present.
 - Reloads systemd so it sees the units. The `bdwn.timer` is **not** enabled
@@ -127,9 +134,12 @@ The package `postinst` performs first-install setup:
 Existing config and SSH files are never overwritten on upgrade.
 
 After install you must edit the config, set up the SSH key, test a backup, then
-enable the timer (both as root):
+enable the timer (all as root):
 
-```
+```sh
+editor /etc/bdwn/bdwn.conf           # repository, passphrase, backup paths
+# install the key and the known_hosts entry in /var/lib/bdwn/.ssh/,
+# see "SSH setup" below (not needed for a local repository)
 bdwn backup                          # test once
 systemctl enable --now bdwn.timer    # start the daily schedule
 ```
@@ -141,9 +151,12 @@ the `/etc/hosts` line and print the suggested nftables rule:
 
 | Debconf key               | Default         | Purpose                                    |
 | ------------------------- | --------------- | ------------------------------------------ |
-| `bdwn/backup-server`      | `backup-srv`       | SSH host alias of the backup server        |
-| `bdwn/backup-server-ip`   | `192.168.1.5` | IP written to `/etc/hosts` for the alias   |
-| `bdwn/backup-server-port` | `2222`         | Port used for the SFTP connection          |
+| `bdwn/backup-server`      | `<host alias>`  | SSH host alias of the backup server        |
+| `bdwn/backup-server-ip`   | `<ip address>`  | IP written to `/etc/hosts` for the alias   |
+| `bdwn/backup-server-port` | `<ssh port>`    | Port used for the SFTP connection          |
+
+The shipped defaults are the values declared in `debian/bdwn.templates`; check
+what an installed package actually holds with `debconf-show bdwn`.
 
 There is no interactive prompt. To override a default, preseed the values
 before installing:
@@ -157,8 +170,8 @@ EOF
 apt install ./bdwn_*.deb
 ```
 
-Any key not preseeded keeps its built-in default. Inspect the current values
-with `debconf-show bdwn`.
+A key that is not preseeded keeps the default declared in the templates of the
+package. Inspect the values in effect with `debconf-show bdwn`.
 
 Caveat: the values only matter on **first** install. The SSH config is seeded
 once (never overwritten on upgrade) and the `/etc/hosts` line is added only if
@@ -191,10 +204,15 @@ use no spaces around `=`.
 | `BDWN_LIBVIRT_RETRIES` | no | Export attempts before giving up (minimum 1). Defaults to `3`. Only used by `bdwn-libvirt`. |
 | `BDWN_LIBVIRT_RETRY_DELAY` | no | Seconds to wait between failed export attempts. Defaults to `60`. Only used by `bdwn-libvirt`. |
 
+The `BDWN_CONFIG` environment variable overrides the path of the configuration
+file (`/etc/bdwn/bdwn.conf` by default), for `bdwn` as well as for
+`bdwn-libvirt`. Useful to test a second repository without touching the
+installed file; the systemd units never set it.
+
 Example:
 
 ```sh
-BDWN_REPO="sftp:backup-remote:/$(hostname)"
+BDWN_REPO="sftp:backup-remote:/server-hostname"
 RESTIC_PASSWORD="change-me-to-a-strong-passphrase"
 BACKUP_PATHS="/etc /var/www /home"
 BDWN_EXCLUDES="*.tmp /home/*/.cache"
@@ -202,6 +220,11 @@ BDWN_KEEP_DAILY="7"
 BDWN_KEEP_WEEKLY="4"
 BDWN_KEEP_MONTHLY="6"
 ```
+
+`backup-remote` and `server-hostname` are the placeholders of the shipped
+example; in the installed file the postinst has already replaced them with the
+debconf host alias and the hostname of the machine, see
+[Install](#install).
 
 ## Local repository
 
@@ -346,7 +369,7 @@ If the transfer fails, the snapshot just created is destroyed and the command
 exits non-zero, so the next run resumes incrementally from the last snapshot
 the remote actually has, instead of falling back to a full stream.
 
-### Configuration
+### zfs-sync configuration
 
 Everything lives in `/etc/bdwn/bdwn.conf`, alongside the restic settings.
 Three keys are required, the rest have defaults:
@@ -368,6 +391,13 @@ Three keys are required, the rest have defaults:
 | `BDWN_ZFS_SYNC_REMOTE_ZFS` | `zfs` | Command invoked on the remote server, e.g. `sudo zfs` |
 | `BDWN_ZFS_SYNC_KEEP` | `3` | Sync snapshots kept locally (minimum 1) |
 | `BDWN_ZFS_SYNC_SNAP_PREFIX` | `bdwn-sync` | Prefix of the snapshots created here |
+
+`$BDWN_ZFS_SYNC_SSH_DIR/config` must exist and be readable, or the command
+dies before connecting: every ssh call is made with `-F <dir>/config`, whether
+`BDWN_ZFS_SYNC_HOST` names a `Host` entry of that file or a hostname/IP
+resolved without it. The package seeds `/var/lib/bdwn/.ssh/config`, so the
+default directory satisfies this on its own; a `BDWN_ZFS_SYNC_SSH_DIR` pointing
+elsewhere needs a `config` file of its own, empty if nothing in it is used.
 
 The three options of the default `BDWN_ZFS_SYNC_RECV_OPTS` each earn their
 place, and the key **replaces** that default when you set it, so repeat what
@@ -401,7 +431,14 @@ BDWN_ZFS_SYNC_HOST="backup-remote"
 BDWN_ZFS_SYNC_SSH_USER="bdwn-zfs"
 ```
 
+It relies on the default `/var/lib/bdwn/.ssh`, where the `config` seeded by the
+package provides the `backup-remote` entry and the key.
+
 ### Remote server setup
+
+The seeded `/var/lib/bdwn/.ssh/config` already carries a commented
+`Host zfs-remote` block (host name, port, user, key) to uncomment and fill in
+when the replication target is not the backup server.
 
 The dedicated account needs no shell privileges beyond ZFS. Create it, install
 the public key of `/var/lib/bdwn/.ssh/`, create the parent dataset and delegate
@@ -410,7 +447,9 @@ the receive permissions:
 ```sh
 adduser --system --shell /bin/sh --home /home/bdwn-zfs bdwn-zfs
 install -d -o bdwn-zfs -g nogroup -m 0700 /home/bdwn-zfs/.ssh
-cat >> /home/bdwn-zfs/.ssh/authorized_keys   # paste the client public key
+install -o bdwn-zfs -g nogroup -m 0600 /dev/null /home/bdwn-zfs/.ssh/authorized_keys
+# paste the public key of /var/lib/bdwn/.ssh/ into that file, one line
+# (sshd runs with StrictModes: a group-writable authorized_keys is ignored)
 
 zfs create -p backup/srv1
 zfs allow -u bdwn-zfs create,receive,mount,mountpoint,destroy,rollback,snapshot,hold backup/srv1
@@ -427,6 +466,7 @@ On the client, record the host key once and test:
 ```sh
 ssh-keyscan -p 22 zfs.example.com >> /var/lib/bdwn/.ssh/known_hosts
 chown bdwn:bdwn /var/lib/bdwn/.ssh/known_hosts
+chmod 0600 /var/lib/bdwn/.ssh/known_hosts
 bdwn zfs-sync
 ```
 
@@ -451,7 +491,7 @@ for replication, so the `/dev/zfs` access and `CAP_SYS_ADMIN` are part of the
 unit. It never holds the restic passphrase either, since `zfs-sync` does not
 open the repository.
 
-### Restoring
+### Restoring a replicated dataset
 
 The remote copy is a plain dataset: browse its snapshots with
 `zfs list -t snapshot backup/srv1/data`, and send one back the other way.
@@ -483,7 +523,7 @@ For each VM, `/usr/bin/bdwn-libvirt <vm-name>` runs this sequence:
 3. VM restart. Downtime is the shutdown plus the snapshot, nothing more.
 4. Export of the base disk images and the domain XML (dumped with
    `--inactive --security-info` to `/var/backups/bdwn/libvirt`) through
-   `bdwn restic backup --tag libvirt-<vm>`.
+   `bdwn init && bdwn restic backup --verbose --tag libvirt-<vm>`.
 5. Overlays merged back into the base images, according to
    `BDWN_LIBVIRT_MERGE_MODE` (see below). The persistent domain definition is
    then restored (`virsh define` of the pre-snapshot XML) and the overlay
@@ -517,7 +557,7 @@ denies on most Debian hosts (see [Troubleshooting](#troubleshooting)).
 
 | Value | Behaviour |
 | --- | --- |
-| `auto` (default) | `virsh blockcommit --active --pivot`, falling back to a cold merge if it is refused. |
+| `auto` (default) | `virsh blockcommit --active --pivot --wait`, falling back to a cold merge if it is refused. |
 | `live` | Live merge only. The run fails if it is refused, leaving the VM up on its overlay. |
 | `cold` | Cold merge only: stop the VM, `qemu-img commit` each overlay, restart the VM. |
 
@@ -529,7 +569,10 @@ logs an error on every run.
 
 The package ships template units `bdwn-libvirt@.service` (oneshot, hardened
 like `bdwn.service`, plus `ReadWritePaths` for `/var/lib/libvirt` and
-`/var/backups/bdwn`) and `bdwn-libvirt@.timer` (daily, persistent, one hour
+`/var/backups/bdwn`, and plus `CAP_DAC_OVERRIDE` in the capability set, which
+the cold merge needs: `qemu-img commit` writes the base image and the overlay,
+both owned by `libvirt-qemu` and not group-writable, so being root is not
+enough by itself) and `bdwn-libvirt@.timer` (daily, persistent, one hour
 of randomized delay to spread the VM downtime windows). Nothing is enabled by
 the postinst; enable one instance per VM (the prerm stops and disables all
 enabled instances on removal):
@@ -599,6 +642,15 @@ Requirements and limits:
   base since, so committing the overlay would corrupt the disk. The repair
   reports the file with the `qemu-img info` and `rm` commands to run, and
   stops. Deleting it stays a manual decision.
+
+Beyond `bdwn-libvirt repair`, the source tree carries
+`src/bdwn-rescue-deleted-overlays.sh`, a rescue tool for qcow2 backing chains
+in worse shape: overlay files deleted while the domain still runs (the data is
+only reachable through `/proc/<pid>/fd/`) and chains too deep for libvirt to
+parse. No package installs it, so run it from the source tree, as root, on the
+host holding the domain. Read its header for the modes, which differ depending
+on whether the domain is running or shut off, and for the warning about never
+stopping a domain whose overlays were deleted before inspecting it.
 
 ### Troubleshooting
 
@@ -774,13 +826,18 @@ couldn't be initialized`.
 
 ### Password prompt
 
-The action is `auth_admin`, so the password is asked each time. The postinst
-seeds, on first install, the rule
+The action asks an administrator password: `auth_admin` for a remote or
+inactive session, `auth_admin_keep` on a **local, active** session. With
+`auth_admin_keep`, polkit caches the authorization for a short while, so
+consecutive launches in the same session usually go through without a second
+prompt.
+
+The postinst seeds, on first install, the rule
 `/etc/polkit-1/rules.d/49-bdwn-gui.rules` (copied from
-`/usr/share/bdwn-gui/49-bdwn-gui.rules.example`) which removes that prompt for
-the members of the `sudo` group on a **local, active** session. Over SSH, or in
-an inactive session, the password is still required. `polkitd` watches the
-directory, so nothing needs to be reloaded.
+`/usr/share/bdwn-gui/49-bdwn-gui.rules.example`) which drops the prompt
+entirely for the members of the `sudo` group on a local, active session. Over
+SSH, or in an inactive session, the password is still required. `polkitd`
+watches the directory, so nothing needs to be reloaded.
 
 Those members are exactly the accounts `auth_admin` already accepts, so the
 rule grants no new access: it only drops the password. It still weakens the
@@ -825,7 +882,8 @@ manages: repository (`sftp:<ssh-host>:/<name>` or an absolute local path),
 passphrase, the list of backed up paths (with a folder chooser), the exclude
 patterns, the retention (keep daily, weekly, monthly, `0` meaning not set), the
 ZFS datasets dumped into the backup, and the cache and restore directories. A
-switch enables or disables `bdwn.timer`.
+switch enables or disables `bdwn.timer`, and the next run systemd announces for
+it is shown next to the switch.
 
 Saving rewrites the file **in place**: every comment, every blank line and
 every key the application does not manage (the `BDWN_ZFS_SYNC_*` replication
@@ -921,6 +979,10 @@ lives on the backup server. With this setup, use:
 BDWN_REPO="sftp:backup-remote:/$(hostname)"
 ```
 
+The command substitution works because the configuration file is sourced by
+`/bin/sh` (`src/bdwn.sh`), and the SFTP account of a client is named after its
+hostname, so both the user and the path follow the machine.
+
 The same package also ships `bdwn-export`, which mirrors every client
 repository held by the backup server onto an external device with rsync, with
 no passphrase involved, and `bdwn-webui`, a read-only status page listing the
@@ -951,7 +1013,7 @@ the backup server by `bdwn-server` are listed in
 | `/lib/systemd/system/bdwn.timer`  | Daily timer                                       |
 | `/lib/systemd/system/bdwn-zfs-sync.service` | ZFS replication service (oneshot, hardened) |
 | `/lib/systemd/system/bdwn-zfs-sync.timer`   | Daily ZFS replication timer              |
-| `/usr/share/bdwn/*.example`       | Example config, SSH config and ZFS systemd drop-in |
+| `/usr/share/bdwn/*.example`       | Example config, SSH config, ZFS and local-repository systemd drop-ins |
 | `/var/backups/bdwn`               | ZFS dumps, libvirt XML staging and the default `bdwn restore` target (`0700` root:root, created by postinst, removed on purge) |
 | `/usr/bin/bdwn-libvirt`           | Libvirt VM backup script (bdwn-libvirt package)   |
 | `/lib/systemd/system/bdwn-libvirt@.service` | Per-VM backup service template (bdwn-libvirt package) |
@@ -985,6 +1047,7 @@ Run commands by hand as root:
 
 ```sh
 bdwn backup          # run a backup + retention
+bdwn init            # initialize the repository without backing anything up
 bdwn snapshots       # list snapshots
 bdwn list            # list the files held by a snapshot
 bdwn restore         # restore files out of a snapshot
@@ -993,6 +1056,15 @@ bdwn zfs-sync        # replicate a ZFS dataset to the remote ZFS server
 bdwn check           # verify repository integrity
 bdwn restic <args>   # arbitrary restic command
 ```
+
+`bdwn` with no argument runs `bdwn backup`. There is no help option: `bdwn
+--help` sets up the restic environment, then exits on `unknown command`, so
+this list is the reference for the available subcommands.
+
+`bdwn init` is the repository check the backup performs on its own, exposed
+separately: it probes the repository, creates it when restic reports it as
+absent, and exits non-zero when it exists but cannot be opened.
+`bdwn-libvirt` calls it before each export attempt.
 
 `bdwn zfs-sync` is the only command that does not touch the restic repository,
 and the only one that runs without `BDWN_REPO`, `RESTIC_PASSWORD` and
@@ -1073,9 +1145,9 @@ find /var/cache/bdwn ! -user root -printf '%u %m %p\n' | head
 ls -ldn /path/to/repo /path/to/repo/data          # local repository
 ```
 
-A cache left over from a version where the service ran as the `bdwn` user is
-the classic one; the postinst migrates it, but a manual run as `bdwn` can
-recreate it:
+A cache whose files are not owned by root is the classic one: a `bdwn backup`
+run by hand under the `bdwn` user is enough to produce it. Give it back to
+root:
 
 ```sh
 chown -R root:root /var/cache/bdwn
@@ -1119,8 +1191,10 @@ systemctl cat bdwn.service
 - The network-facing ssh process never runs as root: when the repository is
   `sftp:`, `/usr/bin/bdwn` spawns it via `runuser -u bdwn`, using bdwn's SSH
   config, key and known_hosts, with `RESTIC_PASSWORD` stripped from its
-  environment so it never sees the passphrase. Run as a non-root user, `bdwn`
-  behaves as before (no privilege drop).
+  environment so it never sees the passphrase. Started by a non-root user,
+  `bdwn` drops no privileges at all: the `sftp.command` option is only built
+  when `id -u` is 0, so restic then connects with the SSH configuration of the
+  caller, not with the key and `known_hosts` of `/var/lib/bdwn/.ssh`.
 - The passphrase is stored in `/etc/bdwn/bdwn.conf` (`0600` root:root, readable
   by root only). Keep this file secret and do not commit it anywhere.
 - The relaxations needed by ZFS (`CAP_SYS_ADMIN`, access to `/dev/zfs`) are
@@ -1128,6 +1202,12 @@ systemctl cat bdwn.service
   drop-in described in [ZFS backup](#zfs-backup). `bdwn-zfs-sync.service` does
   carry them, since ZFS is all it does; it drops `CAP_DAC_READ_SEARCH` in
   exchange, reads no backup path and never sees the restic passphrase.
+- `bdwn-libvirt@.service` adds `CAP_DAC_OVERRIDE` to that capability set, which
+  `bdwn.service` does not have: the cold merge needs it, since `qemu-img
+  commit` writes the base image and the overlay, both owned by `libvirt-qemu`
+  and not group-writable. That unit can therefore write files owned by another
+  user, so it is the one to enable per VM rather than a relaxation of
+  `bdwn.service`.
 - `bdwn zfs-sync` follows the same rule as the SFTP repository: `zfs send` runs
   as root, the ssh process receiving the stream runs as
   `BDWN_ZFS_SYNC_LOCAL_USER` via `runuser`, and `BatchMode=yes` keeps a
@@ -1144,5 +1224,5 @@ apt remove bdwn-libvirt   # if installed: stop and disable all bdwn-libvirt@<vm>
 apt remove bdwn-gui       # if installed: remove the desktop application, its menu entry and its polkit action (bdwn cannot be removed while bdwn-gui depends on it)
 apt purge bdwn-gui        # also remove /etc/polkit-1/rules.d/49-bdwn-gui.rules
 apt remove bdwn           # stop and disable the bdwn and bdwn-zfs-sync timers, remove program files
-apt purge bdwn            # also remove the bdwn user, /etc/bdwn, /var/lib/bdwn, /var/cache/bdwn, /var/backups/bdwn
+apt purge bdwn            # also remove the bdwn user and group, /etc/bdwn/bdwn.conf, /var/lib/bdwn, /var/cache/bdwn, /var/backups/bdwn (/etc/bdwn itself goes only if empty: the directory is shared with bdwn-server)
 ```
