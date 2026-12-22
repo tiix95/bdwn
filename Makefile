@@ -1,7 +1,7 @@
 # ------------------------------------------------------------------------------
 # bdwn - Debian package build
 # ------------------------------------------------------------------------------
-VERSION    := 0.18.0
+VERSION    := 0.18.1
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "nogit")
 IMAGE_NAME := bdwn
 DEB_VER    := $(VERSION)+git$(GIT_COMMIT)
@@ -15,6 +15,7 @@ REPO       := deb.repo.local
 REPO_USER  := tiix
 REPO_CA    := ca.crt
 
+-include config.mk
 
 .DEFAULT_GOAL := help
 .PHONY: help deb push-deb clean
