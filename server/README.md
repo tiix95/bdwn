@@ -18,17 +18,22 @@ create snapshots and prune old ones. The lockdown restricts *where* the client
 can act (its own dir in the jail), not the SFTP operations it can perform
 there.
 
+The client side lives in [../README.md](../README.md): installing the `bdwn`
+package on a machine to back up, `bdwn.conf`, retention and restoring.
+
 ## Install
 
 ```sh
 apt install ./bdwn-server_*.deb
 ```
 
-`bdwn-server` is built from the same source tree as the `bdwn` client and
-`bdwn-libvirt` (`make deb` produces the three `.deb` files). It does **not**
-depend on `bdwn`: a backup server need not be a backup client. Its
-dependencies are `openssh-server`, `openssh-client`, `rsync`, `adduser`,
-`python3` and `python3-jinja2` (the last two for the web UI only).
+`bdwn-server` is built from the same source tree as the `bdwn` client,
+`bdwn-gui` and `bdwn-libvirt` (`make deb` produces the four `.deb` files). It
+does **not** depend on `bdwn`: a backup server need not be a backup client.
+Its dependencies are `openssh-server`, `openssh-client`, `rsync`, `adduser`,
+`python3` and `python3-jinja2`. The last two are needed by the web UI only,
+which targets Python 3.12 or newer: `bdwn-setup-backup-user` and
+`bdwn-export` are POSIX shell and need no Python at all.
 
 What the package installs:
 
@@ -37,9 +42,7 @@ What the package installs:
 | `/usr/bin/bdwn-setup-backup-user`               | Creates one SFTP-only chrooted user per backup client |
 | `/usr/bin/bdwn-export`                          | Mirrors the repositories onto an external device      |
 | `/usr/bin/bdwn-webui`                           | Status web UI (wrapper around `python3 -m bdwn_webui`) |
-| `/usr/lib/python3/dist-packages/bdwn_webui/`    | Python module of the web UI, with its HTML template   |
-| `/etc/bdwn/bdwn-export.conf`                    | Export configuration (`0600` root:root)               |
-| `/etc/bdwn/bdwn-webui.conf`                     | Web UI configuration (`0640` root:bdwn-webui)         |
+| `/usr/lib/python3/dist-packages/bdwn_webui/`    | Python module of the web UI, with its HTML template and the inlined refresh script |
 | `/usr/share/bdwn-server/bdwn-export.conf.example` | Shipped example, source of the seeded config        |
 | `/usr/share/bdwn-server/bdwn-webui.conf.example`  | Shipped example, source of the seeded web UI config |
 | `/usr/share/bdwn-server/sshd_bdwn-backup.conf.example` | Reference copy of the sshd drop-in, for review only |
@@ -51,13 +54,27 @@ What the package installs:
 
 The `postinst` creates `/etc/bdwn` (`0700` root:root, shared with the `bdwn`
 client package when both are installed) and seeds
-`/etc/bdwn/bdwn-export.conf` and `/etc/bdwn/bdwn-webui.conf` from the examples
-on first install only. It creates the `bdwn-webui` system user and group that
+`/etc/bdwn/bdwn-export.conf` (`0600` root:root) and
+`/etc/bdwn/bdwn-webui.conf` (`0640` root:bdwn-webui) from the examples on
+first install only. It creates the `bdwn-webui` system user and group that
 run the web UI. It reloads systemd but enables nothing: the export timer only
 makes sense when the external device stays plugged in, and the web UI is
-started once its config suits you. It then prints a numbered "Next steps" block
-summarising the setup (sshd `Include` line, `bdwn-setup-backup-user`, nftables
-rule, export, timer, web UI).
+started once its config suits you. On an upgrade it also runs
+`systemctl try-restart bdwn-webui`, which loads the new code if, and only if,
+the web UI was already running - that restart is the only visible effect of an
+`apt upgrade` on a running service here. It then prints a numbered "Next steps"
+block summarising the setup (sshd `Include` line, `bdwn-setup-backup-user`,
+nftables rule, export, timer, web UI).
+
+Neither config file is a dpkg conffile: they are seeded once and never
+touched again, so a later upgrade cannot prompt about them and cannot add a
+new key to them either. After upgrading, diff them against the shipped
+examples to pick up what is new:
+
+```sh
+diff /etc/bdwn/bdwn-webui.conf /usr/share/bdwn-server/bdwn-webui.conf.example
+diff /etc/bdwn/bdwn-export.conf /usr/share/bdwn-server/bdwn-export.conf.example
+```
 
 `apt purge bdwn-server` removes only `/etc/bdwn/bdwn-export.conf`,
 `/etc/bdwn/bdwn-webui.conf` and the `bdwn-webui` user and group. The
@@ -149,6 +166,45 @@ shared `bdwn` group, with a private repository dir inside the jail.
 The command prints the exact `BDWN_REPO` value to set on the client when done.
 Run it again with a different name and key for each additional client server.
 
+### Verify
+
+Three checks, before trusting the lockdown. They take a minute and they are
+the only proof that the jail holds.
+
+1. From the CLIENT, SFTP must work and land in the client's own directory:
+
+   ```sh
+   sudo -u bdwn sftp -F /var/lib/bdwn/.ssh/config backup-remote
+   sftp> pwd        # /myserver
+   sftp> ls /       # the other server names, none of them readable
+   ```
+
+2. From the CLIENT, an interactive SSH must **not** give a shell. This is the
+   `ForceCommand internal-sftp` test, and the one that matters:
+
+   ```sh
+   sudo -u bdwn ssh -F /var/lib/bdwn/.ssh/config backup-remote
+   ```
+
+   Expected: `PTY allocation request failed` and no prompt, since the forced
+   command speaks the SFTP protocol instead of running a shell. A prompt here
+   means the drop-in is not applied, most often because `sshd_config` lost its
+   `Include /etc/ssh/sshd_config.d/*.conf` line.
+
+3. On the SERVER, ask sshd what it will actually apply to that user. The
+   `Match` block is only evaluated for a given user, host and address, so the
+   three have to be given:
+
+   ```sh
+   sshd -T -C user=myserver,host=backup.example.com,addr=192.168.7.10 \
+       | grep -E 'chrootdirectory|forcecommand|allowgroups|authorizedkeysfile'
+   ```
+
+   Expected: `chrootdirectory /backups/servers`, `forcecommand
+   internal-sftp`, `allowgroups bdwn` and
+   `authorizedkeysfile /etc/ssh/authorized_keys/%u`. An empty output means the
+   block does not match this user.
+
 ## Resulting layout
 
 Default values (`BACKUP_GROUP=bdwn`, `CHROOT_BASE=/backups/servers`), for a
@@ -158,8 +214,33 @@ server named `myserver`:
 | ------------------------------------- | --------------- | ------ | --------------------------------------------------- |
 | `/backups/servers`                    | `root:root`     | `0755` | Shared chroot dir for all backup users. Must not be group/other writable. |
 | `/backups/servers/myserver`           | `myserver:bdwn` | `0700` | Restic repository, private to its user. Seen as `/myserver` inside the jail. |
+| `/etc/ssh/authorized_keys`            | `root:root`     | `0755` | Directory holding one key file per client, outside the chroot. |
 | `/etc/ssh/authorized_keys/myserver`   | `root:root`     | `0644` | Client public key, kept outside the chroot.         |
 | `/etc/ssh/sshd_config.d/bdwn-backup.conf` | `root:root` | `0644` | sshd `Match Group` drop-in, shared by all users.    |
+
+### Rotating or removing a client key
+
+`bdwn-setup-backup-user` is idempotent and rewrites
+`/etc/ssh/authorized_keys/<name>` on every run. Rotating a key is therefore
+the same command again with the new public key; the user, the repository and
+the drop-in are left as they are, and the old key stops working at once.
+
+```sh
+bdwn-setup-backup-user myserver /root/new_id_ed25519.pub
+```
+
+Revoking a client is **not** covered: the package ships no tool that removes a
+backup user. Nothing deletes the system user, its key file, its entry in the
+`bdwn` group or its repository, and the drop-in covers the whole group rather
+than one user, so there is nothing to take out of it either. Decommissioning a
+client is a manual operation, to be decided case by case, starting with its
+key file in `/etc/ssh/authorized_keys/`.
+
+Rebuilding a repository server: what must be preserved is the content of
+`/backups/servers`, the repositories themselves. The users, the group and the
+sshd drop-in are all recreated by running `bdwn-setup-backup-user` once per
+client, provided the client public keys under `/etc/ssh/authorized_keys/` were
+kept too (they are the only thing not derivable from the clients).
 
 ## Client-side settings
 
@@ -255,7 +336,7 @@ EOF
 bdwn-export                             # mount, mirror, unmount
 ```
 
-### Configuration
+### Export configuration
 
 `/etc/bdwn/bdwn-export.conf` is plain shell syntax (sourced by
 `bdwn-export`), so use no spaces around `=`. Every key is optional, and so is
@@ -271,8 +352,13 @@ the file itself. It holds no passphrase.
 The environment variable `BDWN_EXPORT_CONFIG` overrides the config file path:
 
 ```sh
-BDWN_EXPORT_CONFIG=/root/export-usb.conf bdwn-export
+BDWN_EXPORT_CONFIG=/etc/bdwn/export-usb.conf bdwn-export
 ```
+
+Keep these files in `/etc/bdwn`. A config that cannot be read is not an error,
+the defaults just apply, and `bdwn-export.service` runs with
+`ProtectHome=yes`: a path under `/root` would be silently ignored when the
+export runs from the unit, and the wrong jail mirrored.
 
 ### Destination layout
 
@@ -296,7 +382,15 @@ restic -r /mnt/bdwn-export/bdwn-repos/myserver restore latest --target /tmp/rest
 
 `bdwn-export.service` is a oneshot unit calling `/usr/bin/bdwn-export` with no
 argument, so it mirrors every repository and **requires** `BDWN_EXPORT_UUID`
-to be set. `bdwn-export.timer` is weekly (`Persistent=true`,
+to be set.
+
+The unit sets neither `User=` nor `Group=`, so it runs as **root**, unlike
+every other bdwn unit. `bdwn-export` demands it: mounting the device and
+reading repositories that are `0700` and owned by each client leaves no other
+option. The privilege is deliberate and is offset by the sandbox described
+below.
+
+`bdwn-export.timer` is weekly (`Persistent=true`,
 `RandomizedDelaySec=900`) and disabled by default. Enable it only if the
 external device stays permanently plugged in:
 
@@ -344,7 +438,9 @@ holds no passphrase, so everything on the page comes from the filesystem:
 | Shown                | Read from                                              |
 | -------------------- | ------------------------------------------------------ |
 | Repository size      | Sum of the file sizes under `<jail>/<server>/`          |
+| Number of files      | Files counted while walking `<jail>/<server>/`          |
 | Last backup          | mtime of the newest file in `<jail>/<server>/snapshots/` |
+| Age                  | Time elapsed since that mtime                           |
 | Number of snapshots  | Number of files in `<jail>/<server>/snapshots/`         |
 | `[busy]` marker      | A file in `<jail>/<server>/locks/`, so restic is running (or a lock was left behind by a crash) |
 | Volume usage         | `statvfs` on each jail, one tile per filesystem          |
@@ -355,16 +451,19 @@ snapshot tags or hosts, and whether the data is sound (`restic check`). All of
 these need the client's passphrase, which never reaches this server. Restoring
 still happens on the client, or on any machine holding the passphrase.
 
-Each repository gets one of these states:
+Each repository gets one of these states. The first column is the value
+`/api/status` and the `status=` label of `bdwn_repo_status` carry; the second
+is the wording shown on the page. Machine consumers must match on the first
+one:
 
-| State         | Meaning                                                        |
-| ------------- | -------------------------------------------------------------- |
-| `ok`          | Last snapshot newer than `BDWN_WEBUI_STALE_HOURS` (default 26h) |
-| `late`        | Older than that, but newer than `BDWN_WEBUI_CRITICAL_HOURS` (default 72h) |
-| `stale`       | Older than `BDWN_WEBUI_CRITICAL_HOURS`: this client stopped backing up |
-| `no snapshot` | Repository initialised, no snapshot in it yet                   |
-| `no repo`     | User declared by `bdwn-setup-backup-user`, restic never ran     |
-| `error`       | The directory could not be read                                 |
+| API and metrics  | On the page   | Meaning                                                 |
+| ---------------- | ------------- | ------------------------------------------------------- |
+| `ok`             | `ok`          | Last snapshot newer than `BDWN_WEBUI_STALE_HOURS` (default 26h) |
+| `late`           | `late`        | Older than that, but newer than `BDWN_WEBUI_CRITICAL_HOURS` (default 72h) |
+| `stale`          | `stale`       | Older than `BDWN_WEBUI_CRITICAL_HOURS`: this client stopped backing up |
+| `empty`          | `no snapshot` | Repository initialised, no snapshot in it yet            |
+| `uninitialized`  | `no repo`     | User declared by `bdwn-setup-backup-user`, restic never ran |
+| `unreadable`     | `error`       | The directory could not be read                          |
 
 ### Several jails
 
@@ -391,6 +490,15 @@ What changes with more than one jail:
 Note that `bdwn-export` still mirrors a single jail per run, the one in
 `BDWN_SERVER_ROOT` from `/etc/bdwn/bdwn-export.conf`. With several jails, run
 it once per jail with `BDWN_EXPORT_CONFIG` pointing at a config file per jail.
+Keep those files in `/etc/bdwn`: `bdwn-export.service` runs with
+`ProtectHome=yes`, so a config under `/root` is invisible to it, and an
+unreadable config is not an error (the defaults apply) - the service would
+silently export the wrong jail.
+
+Under a jail, only directories whose name matches `a-z 0-9 _ -` (not starting
+with `-`, the charset of the server user names) are scanned, and symbolic
+links are skipped. A repository dropped by hand in a directory named anything
+else is simply absent from the page, with no message anywhere.
 
 ### Start it and reach it
 
@@ -426,27 +534,41 @@ scraper, everything else answering 404.
 ```sh
 cp /usr/share/bdwn-server/nginx-bdwn-webui.conf.example \
    /etc/nginx/sites-available/bdwn-webui
-# adapt listen address, server_name, certificates and allowed networks, then
+# Adapt: listen address, server_name, certificates, the allowed networks of
+# the server block, and the "allow" of "location = /metrics", where auth_basic
+# is turned off so the scraper needs no password. Left as shipped, that single
+# address either locks your Prometheus out of /metrics, or opens /metrics
+# without any authentication to a machine that is not yours.
 adduser www-data bdwn-webui                # the socket is 0660 bdwn-webui:bdwn-webui
 apt install apache2-utils
 htpasswd -B -c /etc/nginx/bdwn-webui.htpasswd admin
 chown root:www-data /etc/nginx/bdwn-webui.htpasswd
 chmod 0640 /etc/nginx/bdwn-webui.htpasswd
+
+# TLS: the server block expects a certificate and a key at these exact paths.
+# Put yours there, or point ssl_certificate / ssl_certificate_key at the ones
+# already installed on this host. Without this step nginx -t fails.
+install -m 0644 -o root -g root mycert.crt /etc/ssl/certs/bdwn-webui.crt
+install -m 0640 -o root -g root mycert.key /etc/ssl/private/bdwn-webui.key
+
 ln -s ../sites-available/bdwn-webui /etc/nginx/sites-enabled/
 nginx -t && systemctl reload nginx
 ```
 
-Matching nftables rule:
+Matching nftables rule, with `<interface>` and `<server-ip>` replaced by the
+ones facing the allowed network:
 
 ```nft
-iifname $main_if ip daddr $main_ip ip saddr 192.168.7.0/24 tcp dport 443 \
-    ct state new counter accept comment "bdwn-webui"
+iifname "<interface>" ip daddr <server-ip> ip saddr 192.168.7.0/24 \
+    tcp dport 443 ct state new counter accept comment "bdwn-webui"
 ```
 
 Two things not to miss:
 
 - `adduser www-data bdwn-webui` is **required**, otherwise nginx answers 502:
-  the socket is `0660`, not `0666`.
+  the socket is `0660`, not `0666`. The runtime directory holding it is
+  `0750 bdwn-webui:bdwn-webui` (`RuntimeDirectoryMode`), so that group
+  membership is also what lets nginx traverse `/run/bdwn-webui` at all.
 - Do not add `X-Frame-Options` or a `Content-Security-Policy` in the proxy.
   `add_header` does not replace the header sent by bdwn-webui, it duplicates
   it, and a browser given two `Content-Security-Policy` headers applies the
@@ -469,25 +591,34 @@ systemctl daemon-reload && systemctl restart bdwn-webui
 
 Use a port above 1024: the service holds no `CAP_NET_BIND_SERVICE`.
 
+A loopback address is expected here, with the proxy in front of it. Nothing
+checks that: `0.0.0.0` and `[::]` are accepted without a word of warning, and
+publish a page that has no authentication of its own straight onto the
+network.
+
 ### Endpoints
 
 | Route            | Content                                                          |
 | ---------------- | ----------------------------------------------------------------- |
-| `/`              | The status page. Reloads itself every `BDWN_WEBUI_CACHE_TTL` seconds |
+| `/`              | The status page. Reloads itself on a fixed interval derived from `BDWN_WEBUI_CACHE_TTL`, clamped to 30-600 s |
 | `/?refresh=1`    | Same page, forcing a fresh scan instead of the cached report        |
-| `/api/status`    | The same report as JSON (totals, volume, one object per repository) |
+| `/api/status`    | The same report as JSON (totals, volumes, one object per repository) |
 | `/metrics`       | The same report in the Prometheus text format                      |
 
 The **refresh** button at the top right of the page points to `/?refresh=1`
 and spins a wheel while the answer is being built. Two scans forced this way
 are never closer than 10 seconds apart, whatever the button is subjected to;
 the automatic reload of the page always uses the cached path. `?refresh=1`
-works on `/api/status` too.
+works on `/api/status` too. Only the presence of the parameter is tested, so
+`?refresh=0` and `?refresh=` force a scan just the same. `/metrics` ignores it
+and always serves the cached report, so a scrape never triggers a scan.
 
-The button is the only reason the page carries a script: four lines, inlined,
-which just set a class on click. The `Content-Security-Policy` pins their
-sha256 hash, so the policy is as tight as it was with no script at all, and
-the button still works (without the wheel) if scripts are blocked.
+The button is the only reason the page carries a script: about 17 lines,
+inlined, setting a class on `click` and removing it on `pageshow`, so that
+coming back through the browser cache does not leave the wheel spinning
+forever. The `Content-Security-Policy` pins its sha256 hash, so the policy is
+as tight as it was with no script at all, and the button still works (without
+the wheel) if scripts are blocked.
 
 Only `GET` and `HEAD` are served; anything else is refused. Scraping
 `/metrics` gives alerting on backups that stopped arriving, again without any
@@ -498,22 +629,56 @@ passphrase:
 - alert: BdwnRepositoryStale
   expr: time() - bdwn_repo_last_snapshot_timestamp_seconds > 3 * 86400
   labels: { severity: warning }
+
+# No snapshot at all, or nothing readable: the rule above has no series here
+- alert: BdwnRepositoryWithoutSnapshot
+  expr: bdwn_repo_status{status=~"empty|uninitialized|unreadable"} == 1
+  labels: { severity: warning }
 ```
+
+Both rules are needed. `bdwn_repo_last_snapshot_timestamp_seconds` is only
+emitted for a repository that holds at least one snapshot, so the first rule
+never fires on the two worst cases: a repository initialised but still empty,
+and a client whose restic has never run. Those only ever show up in
+`bdwn_repo_status`.
 
 Exported metrics: `bdwn_repo_size_bytes`, `bdwn_repo_files`,
 `bdwn_repo_snapshots`, `bdwn_repo_locks`,
-`bdwn_repo_last_snapshot_timestamp_seconds`, `bdwn_repo_status`
-(`1` on the current status of each server), `bdwn_volume_size_bytes`,
+`bdwn_repo_last_snapshot_timestamp_seconds` (absent when the repository holds
+no snapshot), `bdwn_repo_status`, `bdwn_volume_size_bytes`,
 `bdwn_volume_free_bytes`, `bdwn_scan_duration_seconds` and
 `bdwn_scan_timestamp_seconds`. All repository metrics carry a `server` and a
 `root` label (the jail it was found in), the volume ones a `path` label, one
 sample per filesystem.
 
-The JSON of `/api/status` holds `server_roots`, `volumes` and `errors` as
-lists, and each repository carries its `root`. A scraper written against the
-single-jail shape (`server_root`, `volume`, `error`) needs updating.
+`bdwn_repo_status` additionally carries a `status` label and is emitted once
+per possible state, so each repository has six series: the one matching its
+current state is `1`, the five others are `0`. The label values are the API
+ones (`ok`, `late`, `stale`, `empty`, `uninitialized`, `unreadable`), never
+the wording shown on the page.
 
-### Configuration
+The JSON of `/api/status` is the whole report, one object:
+
+| Key              | Content                                                       |
+| ---------------- | ------------------------------------------------------------- |
+| `generated_at`   | Unix timestamp of the scan the answer comes from               |
+| `scan_seconds`   | How long that scan took                                       |
+| `server_roots`   | List of the configured jails, in order                        |
+| `stale_hours`    | Threshold above which a repository is `late`                   |
+| `critical_hours` | Threshold above which it is `stale`                            |
+| `errors`         | List of messages, one per jail that could not be read          |
+| `totals`         | `repositories`, `size_bytes`, `ok`, `late`, `stale`, `other` (`other` sums `empty`, `uninitialized` and `unreadable`) |
+| `volumes`        | One object per filesystem: `path`, `total_bytes`, `used_bytes`, `free_bytes`, `used_percent` |
+| `repositories`   | One object per repository, see below                           |
+
+Each entry of `repositories` carries `name`, `root` (the jail it was found
+in), `status` (the API value from the table above), `size_bytes`, `files`,
+`snapshots`, `locks`, `last_snapshot` (Unix timestamp, `null` when there is
+none), `age_seconds` (`null` likewise) and `error` (`null` unless the status
+is `unreadable`). A repository is identified by the pair `name` + `root`: two
+jails may hold the same server name.
+
+### Web UI configuration
 
 `/etc/bdwn/bdwn-webui.conf`, same plain shell syntax as the other bdwn config
 files (no spaces around `=`). Every key is optional, and so is the file. It
@@ -524,17 +689,42 @@ holds no passphrase.
 | `BDWN_SERVER_ROOT`         | `/backups/servers`                   | Chroot jail holding the repositories, or several of them separated by spaces. Must match `CHROOT_BASE` if you changed it. |
 | `BDWN_WEBUI_LISTEN`        | `unix:/run/bdwn-webui/bdwn-webui.sock` | Unix socket (`unix:/path`) or TCP address (`host:port`).  |
 | `BDWN_WEBUI_SOCKET_MODE`   | `0660`                               | Mode of the unix socket once bound.                        |
-| `BDWN_WEBUI_CACHE_TTL`     | `300`                                | Seconds a scan is kept before being redone. Also the reload interval of the page. |
+| `BDWN_WEBUI_CACHE_TTL`     | `300`                                | Seconds a scan is kept before being redone. The page reload interval follows it, clamped to 30-600 s. |
 | `BDWN_WEBUI_STALE_HOURS`   | `26`                                 | Age of the last snapshot above which a repository is `late`. |
 | `BDWN_WEBUI_CRITICAL_HOURS`| `72`                                 | Age above which it is `stale`.                              |
 
-Command line, mostly for debugging (`--config` reads another file, `--listen`
-overrides the address, `--dump` prints one report as JSON and exits):
+Three things this file does not behave like a shell script about:
+
+- `BDWN_WEBUI_CRITICAL_HOURS` lower than `BDWN_WEBUI_STALE_HOURS` is refused:
+  the service does not start and exits `2`, since a repository would then be
+  `stale` before being `late`.
+- Unlike `bdwn-export.conf`, this file is never sourced by a shell, it is
+  parsed. Only `KEY=value` lines are read: any shell construct (`export`, a
+  command substitution, a conditional) is ignored, and so is an unknown key.
+  A typo in a key name raises no error at all, the default silently applies.
+- The same jail listed twice in `BDWN_SERVER_ROOT` is kept once, so a
+  duplicate does not show every repository twice.
+
+Command line, mostly for debugging: `--config` reads another file, `--listen`
+overrides the address, `--dump` prints one report as JSON and exits,
+`--version` prints the version, `-h`/`--help` the usage.
 
 ```sh
-bdwn-webui --dump | jq '.repositories[] | {name, status, size_bytes}'
+sudo bdwn-webui --dump | jq '.repositories[] | {name, status, size_bytes}'
 bdwn-webui --listen 127.0.0.1:8080          # foreground, ignores the sandbox
 ```
+
+Run `--dump` as root. It scans with the rights of the caller, and outside the
+unit there is no `CAP_DAC_READ_SEARCH`: as an ordinary user the report comes
+back empty, or `unreadable` on every repository.
+
+Exit codes, worth knowing next to `Restart=on-failure`:
+
+| Code | Meaning                                                              |
+| ---- | -------------------------------------------------------------------- |
+| `0`  | Clean stop (`SIGTERM`, `SIGINT`), or `--dump` done                     |
+| `1`  | The address could not be bound: port already taken, socket directory missing |
+| `2`  | Invalid configuration: a value that is not a number, an unreadable config file, or `BDWN_WEBUI_CRITICAL_HOURS` below `BDWN_WEBUI_STALE_HOURS` |
 
 ### Cost of a scan
 
@@ -553,6 +743,11 @@ unit hides the two files that capability has no business reaching when the
 host is also a backup client (`InaccessiblePaths`): `/etc/bdwn/bdwn.conf`
 (client passphrase) and `/var/lib/bdwn/.ssh`.
 
+`AmbientCapabilities=CAP_DAC_READ_SEARCH` goes together with
+`SecureBits=keep-caps`: without it the capability is dropped when systemd
+switches from root to the `bdwn-webui` user, and every repository reads back
+as `unreadable`.
+
 The rest of the sandbox: `ProtectSystem=strict` (the whole filesystem is
 read-only, only `/run/bdwn-webui` is writable), `PrivateNetwork=yes` with
 `RestrictAddressFamilies=AF_UNIX` in the default unix-socket mode,
@@ -563,6 +758,50 @@ groups, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectProc=invisible`,
 Symbolic links are never followed while scanning. A backup client owns its
 directory over SFTP and could drop a link to `/` in it; following it would
 report a nonsense size and read outside the jail.
+
+## Diagnostic
+
+A client cannot log in: read the sshd side, the reason is always logged there
+(wrong key, user not in `bdwn`, chroot dir with wrong ownership, missing
+`Include` line).
+
+```sh
+journalctl -u ssh --since -1h
+```
+
+When the next export runs, and how the last one ended:
+
+```sh
+systemctl list-timers bdwn-export.timer
+journalctl -u bdwn-export.service -n 50
+```
+
+Health of the web UI. One line per scan is logged, and it is the signal to
+look for: `scanned 4 repositories in 1.73s`. No such line since the last
+restart means no request has been served yet.
+
+```sh
+systemctl status bdwn-webui
+journalctl -u bdwn-webui -n 50
+```
+
+What the service sees of the repositories, without going through HTTP (run it
+as root, see "Web UI configuration" above):
+
+```sh
+bdwn-webui --dump | jq '.repositories[] | {name, root, status, snapshots}'
+```
+
+The socket answers, whatever the proxy says:
+
+```sh
+curl --unix-socket /run/bdwn-webui/bdwn-webui.sock http://localhost/metrics
+```
+
+nginx answers `502` for three reasons, in decreasing order of likelihood:
+`www-data` is not in the `bdwn-webui` group, the service is not running, or
+the socket is absent because the service never managed to bind it (check the
+journal, `bdwn-webui` exits `1` in that case).
 
 ## Hardening notes
 

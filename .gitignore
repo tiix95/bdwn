@@ -20,4 +20,4 @@ __pycache__/
 # Local tooling
 .claude/settings.local.json
 
-Makefile
+config.mk
