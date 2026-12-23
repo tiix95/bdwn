@@ -9,6 +9,8 @@ Type=oneshot
 # connection itself is dropped to the unprivileged 'bdwn' user by /usr/bin/bdwn
 # (runuser), so no root process ever talks to the network.
 ExecStart=/usr/bin/bdwn backup
+Restart=OnFailure
+RestartSec=60
 
 # Restic cache (root-owned; /var/lib/bdwn stays managed by the postinst,
 # owned by bdwn, since it holds the ssh config and key used after the drop)
