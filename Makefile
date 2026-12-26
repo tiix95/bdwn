@@ -11,9 +11,9 @@ DEB_LV_NAME := $(IMAGE_NAME)-libvirt_$(DEB_VER)_$(DEB_ARCH)
 DEB_SRV_NAME := $(IMAGE_NAME)-server_$(DEB_VER)_$(DEB_ARCH)
 DEB_GUI_NAME := $(IMAGE_NAME)-gui_$(DEB_VER)_$(DEB_ARCH)
 
-REPO       := deb.repo.local
-REPO_USER  := tiix
-REPO_CA    := ca.crt
+REPO       ?= deb.repo.local
+REPO_USER  ?= tiix
+REPO_CA    ?= ca.crt
 
 -include config.mk
 
